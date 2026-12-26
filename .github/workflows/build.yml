@@ -89,32 +89,35 @@ jobs:
     needs: build-deb
     if: github.event_name == 'release'
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
+      - name: Checkout SiriAI repo
+        uses: actions/checkout@v4
+        with:
+          ref: main
+
       - name: Download DEB Artifact
         uses: actions/download-artifact@v4
         with:
           name: com.terenceethan33.siriai-rootful-deb
           path: built-debs
 
-      - name: Push DEB & Auto-Update Sileo Depiction Changelog
+      - name: Auto-Update Depiction Changelog & Publish to Ethan's Repo
         env:
           RELEASE_TAG: ${{ github.event.release.tag_name }}
           RELEASE_BODY: ${{ github.event.release.body }}
         run: |
-          git clone "https://x-access-token:${{ secrets.REPO_PUSH_TOKEN }}@github.com/terenceethan33/terenceethan33.github.io.git" apt-repo
-          mkdir -p apt-repo/debs apt-repo/depictions
-          cp built-debs/*.deb apt-repo/debs/
-
           python3 - << 'EOF'
           import json, os
 
-          dep_path = "apt-repo/depictions/siriai.json"
+          dep_path = "depictions/siriai.json"
           tag = os.environ.get("RELEASE_TAG", "").strip()
           body = (os.environ.get("RELEASE_BODY", "") or "").strip() or "- Release published."
           version_text = tag[1:] if tag.lower().startswith("v") else tag
 
           if not os.path.exists(dep_path):
-              print("depictions/siriai.json not found in apt-repo; skipping auto-changelog.")
+              print("depictions/siriai.json not found in siri-ai-for-rootful-ios; skipping auto-changelog.")
               raise SystemExit(0)
 
           with open(dep_path, "r", encoding="utf-8") as f:
@@ -155,12 +158,31 @@ jobs:
           print(f"Updated depictions/siriai.json with {tag}")
           EOF
 
+          # Save updated changelog back to siri-ai-for-rootful-ios
+          git config user.name "terenceethan33"
+          git config user.email "terenceethan33@gmail.com"
+          if [ -f depictions/siriai.json ]; then
+            git add depictions/siriai.json
+            if ! git diff --cached --quiet; then
+              git commit -m "Auto-update Sileo changelog for ${RELEASE_TAG}"
+              git push origin main
+            fi
+          fi
+
+          # Push DEB (and copy updated siriai.json) to Ethan's Repo
+          git clone "https://x-access-token:${{ secrets.REPO_PUSH_TOKEN }}@github.com/terenceethan33/terenceethan33.github.io.git" apt-repo
+          mkdir -p apt-repo/debs apt-repo/depictions
+          cp built-debs/*.deb apt-repo/debs/
+          if [ -f depictions/siriai.json ]; then
+            cp depictions/siriai.json apt-repo/depictions/siriai.json
+          fi
+
           cd apt-repo
           git config user.name "terenceethan33"
           git config user.email "terenceethan33@gmail.com"
           git add debs/ depictions/
           if ! git diff --cached --quiet; then
-            git commit -m "Publish SiriAI ${RELEASE_TAG} DEB and update changelog"
+            git commit -m "Publish SiriAI ${RELEASE_TAG} DEB and depiction"
             git push "https://x-access-token:${{ secrets.REPO_PUSH_TOKEN }}@github.com/terenceethan33/terenceethan33.github.io.git" main
           else
             echo "No changes to push."

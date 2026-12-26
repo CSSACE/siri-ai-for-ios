@@ -70,6 +70,42 @@ static NSDate *gLastHandledDate = nil;
 static NSUInteger gActiveQueryId = 0;
 static __weak UIViewController *gActiveSiriVC = nil;
 
+static NSString *formatStopCodeForError(NSError *error, BOOL isLocal) {
+    if (!error) return isLocal ? @"SIRIAI_SERVER_ERROR_LOCAL_AI" : @"SIRIAI_SERVER_ERROR";
+    if ([error.domain isEqualToString:NSURLErrorDomain]) {
+        switch (error.code) {
+            case NSURLErrorTimedOut:
+                return isLocal ? @"SIRIAI_LOCAL_TIMEOUT" : @"SIRIAI_SERVER_ERROR";
+            case NSURLErrorBadURL:
+            case NSURLErrorUnsupportedURL:
+                return isLocal ? @"SIRIAI_LOCAL_BAD_URL" : @"SIRIAI_BAD_MODEL";
+            case NSURLErrorCannotConnectToHost:
+                return isLocal ? @"SIRIAI_LOCAL_OFFLINE" : @"SIRIAI_NO_INTERNET";
+            case NSURLErrorNotConnectedToInternet:
+            case NSURLErrorNetworkConnectionLost:
+            case NSURLErrorCannotFindHost:
+            case NSURLErrorDNSLookupFailed:
+            case NSURLErrorDataNotAllowed:
+                return isLocal ? @"SIRIAI_LOCAL_OFFLINE" : @"SIRIAI_NO_INTERNET";
+            default:
+                break;
+        }
+    }
+    return isLocal ? @"SIRIAI_SERVER_ERROR_LOCAL_AI" : @"SIRIAI_SERVER_ERROR";
+}
+
+static NSString *formatStopCodeForHTTP(NSInteger statusCode, BOOL isLocal) {
+    if (isLocal) {
+        if (statusCode == 404) return @"SIRIAI_LOCAL_MODEL_MISSING";
+        if (statusCode == 429 || statusCode == 503) return @"SIRIAI_LOCAL_ENGINE_BUSY";
+        return @"SIRIAI_SERVER_ERROR_LOCAL_AI";
+    }
+    if (statusCode == 401 || statusCode == 403) return @"SIRIAI_INVALID_KEY";
+    if (statusCode == 404) return @"SIRIAI_BAD_MODEL";
+    if (statusCode == 429) return @"SIRIAI_RATE_LIMIT";
+    return @"SIRIAI_SERVER_ERROR";
+}
+
 static NSString *normalizeModelId(NSString *rawModel) {
     if (!rawModel || rawModel.length == 0) return @"gemini-3.5-flash-lite";
     NSString *trimmed = [[rawModel stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] lowercaseString];
@@ -359,20 +395,20 @@ static void showSiriAIBottomBox(NSString *queryText, NSString *replyText) {
 }
 
 // -----------------------------------------------------------------------------
-// AI Clients (Gemini, ChatGPT, Local AI - NO silent redirect to Local AI)
+// AI Clients (Gemini, ChatGPT, Local AI with SIRIAI_* Stop Codes)
 // -----------------------------------------------------------------------------
 
 static void queryGeminiWithPrompt(NSString *prompt, void (^completion)(NSString * _Nullable reply, NSError * _Nullable error)) {
     if (isModelBlocked(gModel)) {
         if (completion) {
-            completion([NSString stringWithFormat:@"Blocked model: %@. Select Gemini 3.x or 4.x in Settings > SiriAI.", gModel], nil);
+            completion([NSString stringWithFormat:@"SIRIAI_BAD_MODEL — Blocked model: %@. Select Gemini 3.x or 4.x in Settings → SiriAI.", gModel], nil);
         }
         return;
     }
 
     if (gAPIKey.length == 0) {
         if (completion) {
-            completion(@"Please set your Gemini API key in Settings > SiriAI.", nil);
+            completion(@"SIRIAI_NO_API_KEY — Please paste your Gemini API key in Settings → SiriAI.", nil);
         }
         return;
     }
@@ -380,7 +416,7 @@ static void queryGeminiWithPrompt(NSString *prompt, void (^completion)(NSString 
     NSString *urlString = [NSString stringWithFormat:@"https://generativelanguage.googleapis.com/v1beta/models/%@:generateContent", gModel];
     NSURL *url = [NSURL URLWithString:urlString];
     if (!url) {
-        if (completion) completion(@"Invalid Gemini model name configured in Settings.", nil);
+        if (completion) completion(@"SIRIAI_BAD_MODEL — Invalid Gemini model name in Settings.", nil);
         return;
     }
 
@@ -412,14 +448,15 @@ static void queryGeminiWithPrompt(NSString *prompt, void (^completion)(NSString 
     NSError *jsonError = nil;
     NSData *bodyData = [NSJSONSerialization dataWithJSONObject:body options:0 error:&jsonError];
     if (jsonError || !bodyData) {
-        if (completion) completion(nil, jsonError);
+        if (completion) completion(@"SIRIAI_SERVER_ERROR — Could not build Gemini request.", jsonError);
         return;
     }
     request.HTTPBody = bodyData;
 
     NSURLSessionDataTask *task = [[NSURLSession sharedSession] dataTaskWithRequest:request completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
         if (error) {
-            if (completion) completion([NSString stringWithFormat:@"Gemini request failed: %@", error.localizedDescription], error);
+            NSString *code = formatStopCodeForError(error, NO);
+            if (completion) completion([NSString stringWithFormat:@"%@ — %@", code, error.localizedDescription], error);
             return;
         }
 
@@ -427,14 +464,16 @@ static void queryGeminiWithPrompt(NSString *prompt, void (^completion)(NSString 
         NSError *parseError = nil;
         NSDictionary *json = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:&parseError] : nil;
         if (parseError || ![json isKindOfClass:[NSDictionary class]]) {
-            if (completion) completion([NSString stringWithFormat:@"Gemini HTTP %ld: could not parse response.", (long)httpResp.statusCode], parseError);
+            NSString *code = formatStopCodeForHTTP(httpResp.statusCode, NO);
+            if (completion) completion([NSString stringWithFormat:@"%@ — HTTP %ld unreadable response.", code, (long)httpResp.statusCode], parseError);
             return;
         }
 
         NSDictionary *apiError = json[@"error"];
         if ([apiError isKindOfClass:[NSDictionary class]]) {
             NSString *msg = apiError[@"message"] ?: @"Unknown API error";
-            if (completion) completion([NSString stringWithFormat:@"Gemini API error (%ld): %@", (long)httpResp.statusCode, msg], nil);
+            NSString *code = formatStopCodeForHTTP(httpResp.statusCode, NO);
+            if (completion) completion([NSString stringWithFormat:@"%@ — %@ (HTTP %ld)", code, msg, (long)httpResp.statusCode], nil);
             return;
         }
 
@@ -451,7 +490,7 @@ static void queryGeminiWithPrompt(NSString *prompt, void (^completion)(NSString 
         }
 
         NSString *result = [fullText stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
-        if (result.length == 0) result = @"Gemini returned an empty response.";
+        if (result.length == 0) result = @"SIRIAI_SERVER_ERROR — Gemini returned an empty response.";
         if (completion) completion(result, nil);
     }];
     [task resume];
@@ -459,7 +498,8 @@ static void queryGeminiWithPrompt(NSString *prompt, void (^completion)(NSString 
 
 static void queryOpenAICompatible(NSURL *url, NSString *apiKey, NSString *model, NSString *prompt, NSString *label, BOOL isLocal, void (^completion)(NSString * _Nullable reply, NSError * _Nullable error)) {
     if (!url) {
-        if (completion) completion([NSString stringWithFormat:@"Invalid %@ server URL.", label], nil);
+        NSString *code = isLocal ? @"SIRIAI_LOCAL_BAD_URL" : @"SIRIAI_BAD_MODEL";
+        if (completion) completion([NSString stringWithFormat:@"%@ — Invalid %@ server URL.", code, label], nil);
         return;
     }
 
@@ -495,14 +535,17 @@ static void queryOpenAICompatible(NSURL *url, NSString *apiKey, NSString *model,
     NSError *jsonError = nil;
     NSData *bodyData = [NSJSONSerialization dataWithJSONObject:body options:0 error:&jsonError];
     if (jsonError || !bodyData) {
-        if (completion) completion(nil, jsonError);
+        NSString *code = isLocal ? @"SIRIAI_SERVER_ERROR_LOCAL_AI" : @"SIRIAI_SERVER_ERROR";
+        if (completion) completion([NSString stringWithFormat:@"%@ — Could not build %@ request.", code, label], jsonError);
         return;
     }
     request.HTTPBody = bodyData;
 
     NSURLSessionDataTask *task = [[NSURLSession sharedSession] dataTaskWithRequest:request completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
         if (error) {
-            if (completion) completion([NSString stringWithFormat:@"%@ request failed: %@", label, error.localizedDescription], error);
+            NSString *code = formatStopCodeForError(error, isLocal);
+            NSString *hint = isLocal ? @" Tap Start Local Server and wait 5–10s." : @"";
+            if (completion) completion([NSString stringWithFormat:@"%@ — %@%@", code, error.localizedDescription, hint], error);
             return;
         }
 
@@ -510,15 +553,17 @@ static void queryOpenAICompatible(NSURL *url, NSString *apiKey, NSString *model,
         NSError *parseError = nil;
         NSDictionary *json = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:&parseError] : nil;
         if (parseError || ![json isKindOfClass:[NSDictionary class]]) {
+            NSString *code = isLocal ? @"SIRIAI_LOCAL_BAD_JSON" : formatStopCodeForHTTP(httpResp.statusCode, NO);
             NSString *raw = data ? [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] : @"";
-            if (completion) completion([NSString stringWithFormat:@"%@ HTTP %ld: %@", label, (long)httpResp.statusCode, raw.length > 0 ? raw : @"Unreadable response."], parseError);
+            if (completion) completion([NSString stringWithFormat:@"%@ — HTTP %ld: %@", code, (long)httpResp.statusCode, raw.length > 0 ? raw : @"Unreadable response."], parseError);
             return;
         }
 
         NSDictionary *apiError = json[@"error"];
         if ([apiError isKindOfClass:[NSDictionary class]]) {
             NSString *msg = apiError[@"message"] ?: @"Unknown API error";
-            if (completion) completion([NSString stringWithFormat:@"%@ error (%ld): %@", label, (long)httpResp.statusCode, msg], nil);
+            NSString *code = formatStopCodeForHTTP(httpResp.statusCode, isLocal);
+            if (completion) completion([NSString stringWithFormat:@"%@ — %@ (HTTP %ld)", code, msg, (long)httpResp.statusCode], nil);
             return;
         }
 
@@ -530,7 +575,8 @@ static void queryOpenAICompatible(NSURL *url, NSString *apiKey, NSString *model,
             ? [content stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]]
             : @"";
         if (result.length == 0) {
-            result = [NSString stringWithFormat:@"%@ HTTP %ld returned an empty response.", label, (long)httpResp.statusCode];
+            NSString *code = isLocal ? @"SIRIAI_LOCAL_EMPTY_REPLY" : @"SIRIAI_SERVER_ERROR";
+            result = [NSString stringWithFormat:@"%@ — %@ HTTP %ld returned an empty response.", code, label, (long)httpResp.statusCode];
         }
         if (completion) completion(result, nil);
     }];
@@ -548,7 +594,7 @@ static void queryAIWithPrompt(NSString *prompt, void (^completion)(NSString * _N
 
     if ([gProvider isEqualToString:@"chatgpt"]) {
         if (gOpenAIAPIKey.length == 0) {
-            if (completion) completion(@"Please set your paid OpenAI API key in Settings > SiriAI.", nil);
+            if (completion) completion(@"SIRIAI_NO_API_KEY — Please paste your paid OpenAI API key in Settings → SiriAI.", nil);
             return;
         }
         queryOpenAICompatible([NSURL URLWithString:@"https://api.openai.com/v1/chat/completions"], gOpenAIAPIKey, gChatGPTModel, prompt, @"ChatGPT (beta)", NO, completion);

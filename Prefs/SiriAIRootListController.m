@@ -1,274 +1,165 @@
-#import <Foundation/Foundation.h>
+#import "SiriAIRootListController.h"
 #import <UIKit/UIKit.h>
-#import <AVFoundation/AVFoundation.h>
-#import <Preferences/PSListController.h>
-#import <Preferences/PSSpecifier.h>
-#import <ifaddrs.h>
-#import <arpa/inet.h>
-#import <net/if.h>
+#import <Foundation/Foundation.h>
 #import <spawn.h>
-#import <signal.h>
-#import <sys/utsname.h>
+#import <notify.h>
 
 extern char **environ;
 
-static NSString *const kSiriAIPrefsPath = @"/var/mobile/Library/Preferences/com.terenceethan33.siriai.plist";
-static NSString *const kSiriAIModelsDir = @"/var/mobile/Library/Application Support/SiriAI/models";
-static NSString *const kSiriAILlamaServerPath = @"/usr/bin/siriai-llama-server";
-static NSString *const kSiriAIWhisperCLIPath = @"/usr/bin/siriai-whisper-cli";
-static NSString *const kSiriAIDefaultLocalURL = @"http://127.0.0.1:8080/v1/chat/completions";
-static NSString *const kSiriAIWhisperURL = @"https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny.en-q5_1.bin";
-static NSString *const kSiriAIWhisperFilename = @"ggml-tiny.en-q5_1.bin";
+#define kPrefsSuite @"com.terenceethan33.siriai"
+#define kPrefsChangedNotification "com.terenceethan33.siriai/prefsChanged"
+#define kModelsDir @"/var/mobile/Library/Application Support/SiriAI/models"
+#define kLlamaPath @"/usr/bin/siriai-llama-server"
+#define kWhisperPath @"/usr/bin/siriai-whisper-cli"
 
-static pid_t gSiriAILlamaPID = 0;
+// -----------------------------------------------------------------------------
+// Helpers & Stop Codes
+// -----------------------------------------------------------------------------
 
-#pragma mark - Helpers
-
-static NSMutableDictionary *SiriAILoadPrefsDict(void) {
-    @try {
-        NSDictionary *dict = [NSDictionary dictionaryWithContentsOfFile:kSiriAIPrefsPath];
-        if ([dict isKindOfClass:[NSDictionary class]]) {
-            return [dict mutableCopy];
+static NSString *siriAIStopCodeForError(NSError *error, BOOL isLocal) {
+    if (!error) return isLocal ? @"SIRIAI_SERVER_ERROR_LOCAL_AI" : @"SIRIAI_SERVER_ERROR";
+    if ([error.domain isEqualToString:NSURLErrorDomain]) {
+        switch (error.code) {
+            case NSURLErrorTimedOut:
+                return isLocal ? @"SIRIAI_LOCAL_TIMEOUT" : @"SIRIAI_SERVER_ERROR";
+            case NSURLErrorBadURL:
+            case NSURLErrorUnsupportedURL:
+                return isLocal ? @"SIRIAI_LOCAL_BAD_URL" : @"SIRIAI_BAD_MODEL";
+            case NSURLErrorCannotConnectToHost:
+                return isLocal ? @"SIRIAI_LOCAL_OFFLINE" : @"SIRIAI_NO_INTERNET";
+            case NSURLErrorNotConnectedToInternet:
+            case NSURLErrorNetworkConnectionLost:
+            case NSURLErrorCannotFindHost:
+            case NSURLErrorDNSLookupFailed:
+            case NSURLErrorDataNotAllowed:
+                return isLocal ? @"SIRIAI_LOCAL_OFFLINE" : @"SIRIAI_NO_INTERNET";
+            default:
+                break;
         }
-    } @catch (NSException *e) {}
-    return [NSMutableDictionary dictionary];
-}
-
-static void SiriAISavePrefsDict(NSMutableDictionary *prefs) {
-    if (![prefs isKindOfClass:[NSDictionary class]]) return;
-    [prefs writeToFile:kSiriAIPrefsPath atomically:YES];
-    CFNotificationCenterPostNotification(
-        CFNotificationCenterGetDarwinNotifyCenter(),
-        CFSTR("com.terenceethan33.siriai/ReloadPrefs"),
-        NULL, NULL, YES
-    );
-}
-
-static id SiriAIPrefValue(NSString *key, id fallback) {
-    NSDictionary *prefs = SiriAILoadPrefsDict();
-    id val = prefs[key];
-    return val ? val : fallback;
-}
-
-static void SiriAISetPrefValue(NSString *key, id value) {
-    if (!key) return;
-    NSMutableDictionary *prefs = SiriAILoadPrefsDict();
-    if (value) {
-        prefs[key] = value;
-    } else {
-        [prefs removeObjectForKey:key];
     }
-    SiriAISavePrefsDict(prefs);
+    return isLocal ? @"SIRIAI_SERVER_ERROR_LOCAL_AI" : @"SIRIAI_SERVER_ERROR";
 }
 
-static NSString *SiriAIDeviceMachine(void) {
-    struct utsname sysinfo;
-    uname(&sysinfo);
-    return [NSString stringWithUTF8String:sysinfo.machine] ?: @"";
-}
-
-static BOOL SiriAIIsA10OrOlder(void) {
-    NSString *m = SiriAIDeviceMachine();
-    return [m hasPrefix:@"iPhone9,"] || [m hasPrefix:@"iPhone8,"] || [m hasPrefix:@"iPad6,"] || [m hasPrefix:@"iPad7,"];
-}
-
-static BOOL SiriAIIsOnWiFi(void) {
-    struct ifaddrs *interfaces = NULL;
-    BOOL wifi = NO;
-    if (getifaddrs(&interfaces) == 0) {
-        struct ifaddrs *temp = interfaces;
-        while (temp != NULL) {
-            if (temp->ifa_addr && temp->ifa_addr->sa_family == AF_INET) {
-                if ((temp->ifa_flags & IFF_UP) && !(temp->ifa_flags & IFF_LOOPBACK)) {
-                    NSString *name = [NSString stringWithUTF8String:temp->ifa_name];
-                    if ([name isEqualToString:@"en0"]) { wifi = YES; break; }
-                }
-            }
-            temp = temp->ifa_next;
-        }
-        freeifaddrs(interfaces);
+static NSString *siriAIStopCodeForHTTP(NSInteger statusCode, BOOL isLocal) {
+    if (isLocal) {
+        if (statusCode == 404) return @"SIRIAI_LOCAL_MODEL_MISSING";
+        if (statusCode == 429 || statusCode == 503) return @"SIRIAI_LOCAL_ENGINE_BUSY";
+        return @"SIRIAI_SERVER_ERROR_LOCAL_AI";
     }
-    return wifi;
+    if (statusCode == 401 || statusCode == 403) return @"SIRIAI_INVALID_KEY";
+    if (statusCode == 404) return @"SIRIAI_BAD_MODEL";
+    if (statusCode == 429) return @"SIRIAI_RATE_LIMIT";
+    return @"SIRIAI_SERVER_ERROR";
 }
 
-static BOOL SiriAIIsOnCellular(void) {
-    struct ifaddrs *interfaces = NULL;
-    BOOL cell = NO;
-    if (getifaddrs(&interfaces) == 0) {
-        struct ifaddrs *temp = interfaces;
-        while (temp != NULL) {
-            if (temp->ifa_addr && temp->ifa_addr->sa_family == AF_INET) {
-                if ((temp->ifa_flags & IFF_UP) && !(temp->ifa_flags & IFF_LOOPBACK)) {
-                    NSString *name = [NSString stringWithUTF8String:temp->ifa_name];
-                    if ([name hasPrefix:@"pdp_ip"]) { cell = YES; break; }
-                }
-            }
-            temp = temp->ifa_next;
-        }
-        freeifaddrs(interfaces);
+static NSString *siriAINormalizeLocalURL(NSString *rawUrl) {
+    NSString *u = rawUrl ? [rawUrl stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] : @"";
+    if (u.length == 0) return @"http://127.0.0.1:8080/v1/chat/completions";
+    if ([u hasPrefix:@"https://127.0.0.1"] || [u hasPrefix:@"https://localhost"]) {
+        u = [@"http://" stringByAppendingString:[u substringFromIndex:8]];
     }
-    return cell;
-}
-
-static BOOL SiriAIShouldUseOnlineAI(void) {
-    if ([SiriAIPrefValue(@"useLocalAI", @NO) boolValue]) return NO;
-    if (SiriAIIsOnWiFi()) return YES;
-    if (SiriAIIsOnCellular()) return YES;
-    return NO;
-}
-
-static void SiriAIEnsureModelsDir(void) {
-    NSFileManager *fm = [NSFileManager defaultManager];
-    if (![fm fileExistsAtPath:kSiriAIModelsDir]) {
-        [fm createDirectoryAtPath:kSiriAIModelsDir withIntermediateDirectories:YES attributes:nil error:nil];
+    if (![u hasPrefix:@"http://"] && ![u hasPrefix:@"https://"]) {
+        u = [@"http://" stringByAppendingString:u];
     }
+    return u;
 }
 
-static void SiriAIStopLlamaServer(void) {
-    if (gSiriAILlamaPID > 0) {
-        kill(gSiriAILlamaPID, SIGTERM);
-        gSiriAILlamaPID = 0;
-    }
+static void siriAIRunCmd(const char *path, char *const argv[]) {
     pid_t pid;
-    char *args[] = { "/usr/bin/killall", "siriai-llama-server", NULL };
-    posix_spawn(&pid, "/usr/bin/killall", NULL, NULL, args, environ);
-}
-
-static void SiriAIShowAlert(UIViewController *vc, NSString *title, NSString *message) {
-    dispatch_async(dispatch_get_main_queue(), ^{
-        UIAlertController *alert = [UIAlertController alertControllerWithTitle:title
-                                                                       message:message
-                                                                preferredStyle:UIAlertControllerStyleAlert];
-        [alert addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
-        [vc presentViewController:alert animated:YES completion:nil];
-    });
-}
-
-static NSArray<NSDictionary *> *SiriAILocalModelsList(void) {
-    return @[
-        @{@"id": @"smollm2-135m-q4", @"title": @"SmolLM2 135M Q4 (105 MB)", @"file": @"SmolLM2-135M-Instruct-Q4_K_M.gguf", @"url": @"https://huggingface.co/bartowski/SmolLM2-135M-Instruct-GGUF/resolve/main/SmolLM2-135M-Instruct-Q4_K_M.gguf"},
-        @{@"id": @"smollm2-135m-q8", @"title": @"SmolLM2 135M Q8 (145 MB)", @"file": @"SmolLM2-135M-Instruct-Q8_0.gguf", @"url": @"https://huggingface.co/bartowski/SmolLM2-135M-Instruct-GGUF/resolve/main/SmolLM2-135M-Instruct-Q8_0.gguf"},
-        @{@"id": @"smollm2-360m-q2", @"title": @"SmolLM2 360M Q2 (~220 MB)", @"file": @"SmolLM2-360M-Instruct-Q2_K.gguf", @"url": @"https://huggingface.co/bartowski/SmolLM2-360M-Instruct-GGUF/resolve/main/SmolLM2-360M-Instruct-Q2_K.gguf"},
-        @{@"id": @"smollm2-360m-q4", @"title": @"SmolLM2 360M Q4 (271 MB)", @"file": @"SmolLM2-360M-Instruct-Q4_K_M.gguf", @"url": @"https://huggingface.co/bartowski/SmolLM2-360M-Instruct-GGUF/resolve/main/SmolLM2-360M-Instruct-Q4_K_M.gguf"},
-        @{@"id": @"gemma-3-270m-q2", @"title": @"Gemma 3 270M Q2 (237 MB)", @"file": @"gemma-3-270m-it-UD-Q2_K_XL.gguf", @"url": @"https://huggingface.co/unsloth/gemma-3-270m-it-GGUF/resolve/main/gemma-3-270m-it-UD-Q2_K_XL.gguf"},
-        @{@"id": @"gemma-3-270m-iq4xs", @"title": @"Gemma 3 270M IQ4_XS (241 MB)", @"file": @"gemma-3-270m-it-IQ4_XS.gguf", @"url": @"https://huggingface.co/unsloth/gemma-3-270m-it-GGUF/resolve/main/gemma-3-270m-it-IQ4_XS.gguf"},
-        @{@"id": @"gemma-3-270m-q3", @"title": @"Gemma 3 270M Q3 (242 MB)", @"file": @"gemma-3-270m-it-UD-Q3_K_XL.gguf", @"url": @"https://huggingface.co/unsloth/gemma-3-270m-it-GGUF/resolve/main/gemma-3-270m-it-UD-Q3_K_XL.gguf"},
-        @{@"id": @"gemma-3-270m-q4", @"title": @"Gemma 3 270M Q4 (253 MB • A10 Best)", @"file": @"gemma-3-270m-it-Q4_K_M.gguf", @"url": @"https://huggingface.co/second-state/gemma-3-270m-it-GGUF/resolve/main/gemma-3-270m-it-Q4_K_M.gguf"},
-        @{@"id": @"gemma-3-270m-q8", @"title": @"Gemma 3 270M Q8 (292 MB)", @"file": @"gemma-3-270m-it-Q8_0.gguf", @"url": @"https://huggingface.co/second-state/gemma-3-270m-it-GGUF/resolve/main/gemma-3-270m-it-Q8_0.gguf"},
-        @{@"id": @"qwen2.5-0.5b-q4", @"title": @"Qwen2.5 0.5B Q4 (491 MB)", @"file": @"qwen2.5-0.5b-instruct-q4_k_m.gguf", @"url": @"https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/main/qwen2.5-0.5b-instruct-q4_k_m.gguf"},
-        @{@"id": @"gemma-3-1b-q4", @"title": @"Gemma 3 1B Q4 (~800 MB)", @"file": @"gemma-3-1b-it-Q4_K_M.gguf", @"url": @"https://huggingface.co/lmstudio-community/gemma-3-1b-it-GGUF/resolve/main/gemma-3-1b-it-Q4_K_M.gguf"},
-        @{@"id": @"gemma-3-1b-q8", @"title": @"Gemma 3 1B Q8 (1.07 GB)", @"file": @"google_gemma-3-1b-it-Q8_0.gguf", @"url": @"https://huggingface.co/bartowski/google_gemma-3-1b-it-GGUF/resolve/main/google_gemma-3-1b-it-Q8_0.gguf"},
-        @{@"id": @"gemma-2-2b-iq3", @"title": @"Gemma 2 2B IQ3 (1.39 GB)", @"file": @"gemma-2-2b-it-IQ3_M.gguf", @"url": @"https://huggingface.co/bartowski/gemma-2-2b-it-GGUF/resolve/main/gemma-2-2b-it-IQ3_M.gguf"},
-        @{@"id": @"gemma-2-2b-q4", @"title": @"Gemma 2 2B Q4 (1.71 GB)", @"file": @"gemma-2-2b-it-Q4_K_M.gguf", @"url": @"https://huggingface.co/bartowski/gemma-2-2b-it-GGUF/resolve/main/gemma-2-2b-it-Q4_K_M.gguf"},
-        @{@"id": @"gemma-2-2b-q5", @"title": @"Gemma 2 2B Q5 (1.92 GB)", @"file": @"gemma-2-2b-it-Q5_K_M.gguf", @"url": @"https://huggingface.co/bartowski/gemma-2-2b-it-GGUF/resolve/main/gemma-2-2b-it-Q5_K_M.gguf"}
-    ];
-}
-
-static NSDictionary *SiriAIFindLocalModel(NSString *modelId) {
-    for (NSDictionary *m in SiriAILocalModelsList()) {
-        if ([m[@"id"] isEqualToString:modelId]) return m;
+    if (posix_spawn(&pid, path, NULL, NULL, argv, environ) == 0) {
+        int status = 0;
+        waitpid(pid, &status, 0);
     }
-    return SiriAILocalModelsList().firstObject;
 }
 
-static NSString *SiriAIFormatBytes(unsigned long long bytes) {
+static NSString *siriAIFormatBytes(unsigned long long bytes) {
     return [NSByteCountFormatter stringFromByteCount:(long long)bytes countStyle:NSByteCountFormatterCountStyleFile];
 }
 
-#pragma mark - Local Model Library Controller
+// -----------------------------------------------------------------------------
+// Info Text View Controller (Tips & Stop Codes)
+// -----------------------------------------------------------------------------
 
-@interface SiriAILocalModelLibraryController : UITableViewController
-@property (nonatomic, strong) NSArray<NSDictionary *> *models;
-@property (nonatomic, copy) NSString *selectedId;
+@interface SiriAIInfoViewController : UIViewController
+@property (nonatomic, copy) NSString *pageTitle;
+@property (nonatomic, copy) NSString *bodyText;
 @end
 
-@implementation SiriAILocalModelLibraryController
+@implementation SiriAIInfoViewController
+
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = @"Local Model Library";
-    self.models = SiriAILocalModelsList();
-    self.selectedId = SiriAIPrefValue(@"localModelId", @"smollm2-135m-q4");
+    self.title = self.pageTitle;
+    self.view.backgroundColor = [UIColor systemBackgroundColor];
+
+    UITextView *textView = [[UITextView alloc] initWithFrame:CGRectZero];
+    textView.translatesAutoresizingMaskIntoConstraints = NO;
+    textView.editable = NO;
+    textView.selectable = YES;
+    textView.font = [UIFont systemFontOfSize:15.0];
+    textView.textColor = [UIColor labelColor];
+    textView.text = self.bodyText;
+    textView.textContainerInset = UIEdgeInsetsMake(16, 16, 24, 16);
+
+    [self.view addSubview:textView];
+    [NSLayoutConstraint activateConstraints:@[
+        [textView.topAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.topAnchor],
+        [textView.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor],
+        [textView.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
+        [textView.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor]
+    ]];
 }
 
-- (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
-    return self.models.count;
-}
-
-- (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
-    UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:@"LMCell"]
-        ?: [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:@"LMCell"];
-    NSDictionary *m = self.models[indexPath.row];
-    NSString *path = [kSiriAIModelsDir stringByAppendingPathComponent:m[@"file"]];
-    BOOL downloaded = [[NSFileManager defaultManager] fileExistsAtPath:path];
-    cell.textLabel.text = m[@"title"];
-    cell.detailTextLabel.text = downloaded ? @"Downloaded ✓" : @"Tap Download Selected Model on previous screen";
-    cell.accessoryType = [m[@"id"] isEqualToString:self.selectedId] ? UITableViewCellAccessoryCheckmark : UITableViewCellAccessoryNone;
-    return cell;
-}
-
-- (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
-    [tableView deselectRowAtIndexPath:indexPath animated:YES];
-    NSDictionary *m = self.models[indexPath.row];
-    self.selectedId = m[@"id"];
-    SiriAISetPrefValue(@"localModelId", m[@"id"]);
-    SiriAISetPrefValue(@"localModelPath", [kSiriAIModelsDir stringByAppendingPathComponent:m[@"file"]]);
-    [self.tableView reloadData];
-}
 @end
 
-#pragma mark - Files Installed Controller
+// -----------------------------------------------------------------------------
+// Files Installed Controller (Engines + Swipe-to-Delete Models)
+// -----------------------------------------------------------------------------
 
-@interface SiriAIFilesInstalledController : UITableViewController
-@property (nonatomic, strong) NSMutableArray<NSDictionary *> *systemFiles;
-@property (nonatomic, strong) NSMutableArray<NSDictionary *> *downloadedFiles;
+@interface SiriAIFilesViewController : UITableViewController
+@property (nonatomic, strong) NSMutableArray<NSDictionary *> *engines;
+@property (nonatomic, strong) NSMutableArray<NSDictionary *> *models;
 @end
 
-@implementation SiriAIFilesInstalledController
+@implementation SiriAIFilesViewController
 
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.title = @"Files Installed";
-    [self reloadFileList];
+    [self reloadFiles];
 }
 
-- (void)reloadFileList {
+- (void)reloadFiles {
     NSFileManager *fm = [NSFileManager defaultManager];
-    self.systemFiles = [NSMutableArray array];
-    self.downloadedFiles = [NSMutableArray array];
+    self.engines = [NSMutableArray array];
+    self.models = [NSMutableArray array];
 
-    NSArray *bins = @[
-        @{@"name": @"Local AI Engine (llama.cpp)", @"path": kSiriAILlamaServerPath},
-        @{@"name": @"Offline Voice (whisper.cpp)", @"path": kSiriAIWhisperCLIPath}
+    NSArray *engineEntries = @[
+        @{ @"name": @"siriai-llama-server", @"path": kLlamaPath },
+        @{ @"name": @"siriai-whisper-cli", @"path": kWhisperPath }
     ];
-    for (NSDictionary *b in bins) {
-        NSString *p = b[@"path"];
+    for (NSDictionary *entry in engineEntries) {
+        NSString *p = entry[@"path"];
         BOOL exists = [fm fileExistsAtPath:p];
-        unsigned long long size = 0;
+        NSString *sizeStr = @"Not installed";
         if (exists) {
             NSDictionary *attrs = [fm attributesOfItemAtPath:p error:nil];
-            size = [attrs fileSize];
+            unsigned long long size = [attrs fileSize];
+            sizeStr = siriAIFormatBytes(size);
         }
-        [self.systemFiles addObject:@{
-            @"name": b[@"name"],
-            @"path": p,
-            @"status": exists ? [NSString stringWithFormat:@"Installed • %@", SiriAIFormatBytes(size)] : @"Not Installed",
-            @"deletable": @NO
-        }];
+        [self.engines addObject:@{ @"name": entry[@"name"], @"detail": sizeStr, @"path": p }];
     }
 
-    SiriAIEnsureModelsDir();
-    NSArray *contents = [fm contentsOfDirectoryAtPath:kSiriAIModelsDir error:nil] ?: @[];
-    for (NSString *file in contents) {
+    NSArray *files = [fm contentsOfDirectoryAtPath:kModelsDir error:nil];
+    for (NSString *file in files) {
         if ([file hasPrefix:@"."]) continue;
-        NSString *full = [kSiriAIModelsDir stringByAppendingPathComponent:file];
-        NSDictionary *attrs = [fm attributesOfItemAtPath:full error:nil];
-        unsigned long long size = [attrs fileSize];
-        [self.downloadedFiles addObject:@{
-            @"name": file,
-            @"path": full,
-            @"status": SiriAIFormatBytes(size),
-            @"deletable": @YES
-        }];
+        NSString *fullPath = [kModelsDir stringByAppendingPathComponent:file];
+        BOOL isDir = NO;
+        if ([fm fileExistsAtPath:fullPath isDirectory:&isDir] && !isDir) {
+            NSDictionary *attrs = [fm attributesOfItemAtPath:fullPath error:nil];
+            unsigned long long size = [attrs fileSize];
+            [self.models addObject:@{ @"name": file, @"detail": siriAIFormatBytes(size), @"path": fullPath }];
+        }
     }
     [self.tableView reloadData];
 }
@@ -282,122 +173,138 @@ static NSString *SiriAIFormatBytes(unsigned long long bytes) {
 }
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
-    if (section == 0) return self.systemFiles.count;
-    return self.downloadedFiles.count > 0 ? self.downloadedFiles.count : 1;
+    if (section == 0) return self.engines.count;
+    return self.models.count > 0 ? self.models.count : 1;
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
-    UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:@"FileCell"]
-        ?: [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:@"FileCell"];
+    UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:@"FileCell"];
+    if (!cell) {
+        cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleValue1 reuseIdentifier:@"FileCell"];
+    }
+    cell.selectionStyle = UITableViewCellSelectionStyleNone;
     if (indexPath.section == 0) {
-        NSDictionary *f = self.systemFiles[indexPath.row];
-        cell.textLabel.text = f[@"name"];
-        cell.detailTextLabel.text = f[@"status"];
-        cell.selectionStyle = UITableViewCellSelectionStyleNone;
-    } else if (self.downloadedFiles.count == 0) {
-        cell.textLabel.text = @"No downloaded models yet";
-        cell.detailTextLabel.text = kSiriAIModelsDir;
-        cell.selectionStyle = UITableViewCellSelectionStyleNone;
+        NSDictionary *item = self.engines[indexPath.row];
+        cell.textLabel.text = item[@"name"];
+        cell.detailTextLabel.text = item[@"detail"];
+        cell.textLabel.textColor = [UIColor labelColor];
+    } else if (self.models.count == 0) {
+        cell.textLabel.text = @"No models downloaded yet";
+        cell.detailTextLabel.text = @"";
+        cell.textLabel.textColor = [UIColor secondaryLabelColor];
     } else {
-        NSDictionary *f = self.downloadedFiles[indexPath.row];
-        cell.textLabel.text = f[@"name"];
-        cell.detailTextLabel.text = f[@"status"];
-        cell.selectionStyle = UITableViewCellSelectionStyleNone;
+        NSDictionary *item = self.models[indexPath.row];
+        cell.textLabel.text = item[@"name"];
+        cell.detailTextLabel.text = item[@"detail"];
+        cell.textLabel.textColor = [UIColor labelColor];
     }
     return cell;
 }
 
 - (BOOL)tableView:(UITableView *)tableView canEditRowAtIndexPath:(NSIndexPath *)indexPath {
-    return indexPath.section == 1 && self.downloadedFiles.count > 0;
+    return (indexPath.section == 1 && self.models.count > 0);
 }
 
 - (void)tableView:(UITableView *)tableView commitEditingStyle:(UITableViewCellEditingStyle)editingStyle forRowAtIndexPath:(NSIndexPath *)indexPath {
-    if (editingStyle == UITableViewCellEditingStyleDelete && indexPath.section == 1 && indexPath.row < self.downloadedFiles.count) {
-        NSDictionary *f = self.downloadedFiles[indexPath.row];
-        [[NSFileManager defaultManager] removeItemAtPath:f[@"path"] error:nil];
-        [self reloadFileList];
+    if (editingStyle == UITableViewCellEditingStyleDelete && indexPath.section == 1 && indexPath.row < self.models.count) {
+        NSString *path = self.models[indexPath.row][@"path"];
+        [[NSFileManager defaultManager] removeItemAtPath:path error:nil];
+        [self reloadFiles];
     }
 }
 
 @end
 
-#pragma mark - Orb + Chat UI Controller (Liquid Glass Style)
+// -----------------------------------------------------------------------------
+// Orb + Chat View Controller (with SIRIAI_* Stop Codes)
+// -----------------------------------------------------------------------------
 
-@interface SiriAIOrbChatViewController : UIViewController <UITextFieldDelegate>
-@property (nonatomic, strong) UIView *orbView;
+@interface SiriAIChatViewController : UIViewController <UITextFieldDelegate>
 @property (nonatomic, strong) UILabel *replyLabel;
-@property (nonatomic, strong) UIVisualEffectView *pillView;
 @property (nonatomic, strong) UITextField *inputField;
+@property (nonatomic, strong) UIView *orbView;
 @property (nonatomic, strong) UIButton *sendButton;
-@property (nonatomic, strong) AVSpeechSynthesizer *synthesizer;
 @end
 
-@implementation SiriAIOrbChatViewController
+@implementation SiriAIChatViewController
 
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.title = @"SiriAI";
-    self.view.backgroundColor = [UIColor blackColor];
-    self.synthesizer = [[AVSpeechSynthesizer alloc] init];
+    self.view.backgroundColor = [UIColor clearColor];
 
-    CGFloat w = self.view.bounds.size.width;
-    self.orbView = [[UIView alloc] initWithFrame:CGRectMake((w - 116) / 2.0, 125, 116, 116)];
-    self.orbView.layer.cornerRadius = 58;
+    UIBlurEffect *blur = [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemMaterial];
+    UIVisualEffectView *bg = [[UIVisualEffectView alloc] initWithEffect:blur];
+    bg.frame = self.view.bounds;
+    bg.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    [self.view addSubview:bg];
+
+    self.orbView = [[UIView alloc] initWithFrame:CGRectZero];
+    self.orbView.translatesAutoresizingMaskIntoConstraints = NO;
+    self.orbView.layer.cornerRadius = 45.0;
     self.orbView.backgroundColor = [UIColor systemIndigoColor];
-    self.orbView.layer.shadowColor = [UIColor systemCyanColor].CGColor;
-    self.orbView.layer.shadowRadius = 28;
-    self.orbView.layer.shadowOpacity = 0.9;
-    self.orbView.layer.shadowOffset = CGSizeZero;
-    self.orbView.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleRightMargin;
     [self.view addSubview:self.orbView];
-    [self startOrbPulse];
 
-    self.replyLabel = [[UILabel alloc] initWithFrame:CGRectMake(22, 268, w - 44, 240)];
+    [UIView animateWithDuration:1.2 delay:0 options:UIViewAnimationOptionRepeat | UIViewAnimationOptionAutoreverse | UIViewAnimationOptionAllowUserInteraction animations:^{
+        self.orbView.transform = CGAffineTransformMakeScale(1.12, 1.12);
+        self.orbView.alpha = 0.8;
+    } completion:nil];
+
+    UIScrollView *scroll = [[UIScrollView alloc] initWithFrame:CGRectZero];
+    scroll.translatesAutoresizingMaskIntoConstraints = NO;
+    scroll.layer.cornerRadius = 18.0;
+    scroll.backgroundColor = [[UIColor secondarySystemBackgroundColor] colorWithAlphaComponent:0.65];
+    [self.view addSubview:scroll];
+
+    self.replyLabel = [[UILabel alloc] initWithFrame:CGRectZero];
+    self.replyLabel.translatesAutoresizingMaskIntoConstraints = NO;
     self.replyLabel.numberOfLines = 0;
-    self.replyLabel.textAlignment = NSTextAlignmentCenter;
-    self.replyLabel.textColor = [UIColor whiteColor];
-    self.replyLabel.font = [UIFont systemFontOfSize:17 weight:UIFontWeightMedium];
-    self.replyLabel.text = SiriAIShouldUseOnlineAI() ? @"Online AI ready. Ask anything!" : @"Offline Local AI ready.";
-    self.replyLabel.autoresizingMask = UIViewAutoresizingFlexibleWidth;
-    [self.view addSubview:self.replyLabel];
+    self.replyLabel.font = [UIFont systemFontOfSize:16.0 weight:UIFontWeightMedium];
+    self.replyLabel.textColor = [UIColor labelColor];
+    self.replyLabel.text = @"Ask SiriAI anything...";
+    [scroll addSubview:self.replyLabel];
 
-    CGFloat bottomY = self.view.bounds.size.height - 134;
-    UIBlurEffect *blur = [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterialDark];
-    self.pillView = [[UIVisualEffectView alloc] initWithEffect:blur];
-    self.pillView.frame = CGRectMake(16, bottomY, w - 32, 52);
-    self.pillView.layer.cornerRadius = 26;
-    self.pillView.clipsToBounds = YES;
-    self.pillView.layer.borderWidth = 1.0;
-    self.pillView.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.28].CGColor;
-    self.pillView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleTopMargin;
-    [self.view addSubview:self.pillView];
-
-    self.inputField = [[UITextField alloc] initWithFrame:CGRectMake(18, 4, self.pillView.bounds.size.width - 96, 44)];
-    self.inputField.textColor = [UIColor whiteColor];
-    self.inputField.attributedPlaceholder = [[NSAttributedString alloc] initWithString:@"Ask SiriAI..." attributes:@{NSForegroundColorAttributeName: [UIColor colorWithWhite:1.0 alpha:0.55]}];
-    self.inputField.delegate = self;
+    self.inputField = [[UITextField alloc] initWithFrame:CGRectZero];
+    self.inputField.translatesAutoresizingMaskIntoConstraints = NO;
+    self.inputField.placeholder = @"Message SiriAI...";
+    self.inputField.borderStyle = UITextBorderStyleRoundedRect;
     self.inputField.returnKeyType = UIReturnKeySend;
-    self.inputField.autoresizingMask = UIViewAutoresizingFlexibleWidth;
-    [self.pillView.contentView addSubview:self.inputField];
+    self.inputField.delegate = self;
+    [self.view addSubview:self.inputField];
 
     self.sendButton = [UIButton buttonWithType:UIButtonTypeSystem];
-    self.sendButton.frame = CGRectMake(self.pillView.bounds.size.width - 74, 4, 62, 44);
+    self.sendButton.translatesAutoresizingMaskIntoConstraints = NO;
     [self.sendButton setTitle:@"Send" forState:UIControlStateNormal];
-    [self.sendButton setTitleColor:[UIColor systemCyanColor] forState:UIControlStateNormal];
-    self.sendButton.titleLabel.font = [UIFont boldSystemFontOfSize:16];
-    self.sendButton.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin;
+    self.sendButton.titleLabel.font = [UIFont boldSystemFontOfSize:16.0];
     [self.sendButton addTarget:self action:@selector(sendTapped) forControlEvents:UIControlEventTouchUpInside];
-    [self.pillView.contentView addSubview:self.sendButton];
-}
+    [self.view addSubview:self.sendButton];
 
-- (void)startOrbPulse {
-    CABasicAnimation *pulse = [CABasicAnimation animationWithKeyPath:@"transform.scale"];
-    pulse.fromValue = @(0.92);
-    pulse.toValue = @(1.09);
-    pulse.duration = 1.35;
-    pulse.autoreverses = YES;
-    pulse.repeatCount = HUGE_VALF;
-    [self.orbView.layer addAnimation:pulse forKey:@"pulse"];
+    [NSLayoutConstraint activateConstraints:@[
+        [self.orbView.topAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.topAnchor constant:28.0],
+        [self.orbView.centerXAnchor constraintEqualToAnchor:self.view.centerXAnchor],
+        [self.orbView.widthAnchor constraintEqualToConstant:90.0],
+        [self.orbView.heightAnchor constraintEqualToConstant:90.0],
+
+        [scroll.topAnchor constraintEqualToAnchor:self.orbView.bottomAnchor constant:24.0],
+        [scroll.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor constant:16.0],
+        [scroll.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor constant:-16.0],
+        [scroll.bottomAnchor constraintEqualToAnchor:self.inputField.topAnchor constant:-16.0],
+
+        [self.replyLabel.topAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.topAnchor constant:14.0],
+        [self.replyLabel.bottomAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.bottomAnchor constant:-14.0],
+        [self.replyLabel.leadingAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.leadingAnchor constant:14.0],
+        [self.replyLabel.trailingAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.trailingAnchor constant:-14.0],
+        [self.replyLabel.widthAnchor constraintEqualToAnchor:scroll.frameLayoutGuide.widthAnchor constant:-28.0],
+
+        [self.inputField.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor constant:16.0],
+        [self.inputField.bottomAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.bottomAnchor constant:-16.0],
+        [self.inputField.heightAnchor constraintEqualToConstant:40.0],
+
+        [self.sendButton.leadingAnchor constraintEqualToAnchor:self.inputField.trailingAnchor constant:10.0],
+        [self.sendButton.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor constant:-16.0],
+        [self.sendButton.centerYAnchor constraintEqualToAnchor:self.inputField.centerYAnchor],
+        [self.sendButton.widthAnchor constraintEqualToConstant:52.0]
+    ]];
 }
 
 - (BOOL)textFieldShouldReturn:(UITextField *)textField {
@@ -408,247 +315,218 @@ static NSString *SiriAIFormatBytes(unsigned long long bytes) {
 - (void)sendTapped {
     NSString *prompt = [self.inputField.text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
     if (prompt.length == 0) return;
-    [self.inputField resignFirstResponder];
     self.inputField.text = @"";
+    [self.inputField resignFirstResponder];
     self.replyLabel.text = @"Thinking...";
 
-    if (!SiriAIShouldUseOnlineAI()) {
-        [self sendOpenAICompatibleRequest:prompt urlStr:SiriAIPrefValue(@"localURL", kSiriAIDefaultLocalURL) apiKey:@"" model:@"local" includeSystem:NO];
-        return;
-    }
+    CFPreferencesAppSynchronize((__bridge CFStringRef)kPrefsSuite);
+    NSUserDefaults *prefs = [[NSUserDefaults alloc] initWithSuiteName:kPrefsSuite];
 
-    NSString *provider = SiriAIPrefValue(@"provider", @"gemini");
-    if ([provider isEqualToString:@"openai"]) {
-        [self sendOpenAICompatibleRequest:prompt urlStr:@"https://api.openai.com/v1/chat/completions" apiKey:SiriAIPrefValue(@"openaiApiKey", @"") model:SiriAIPrefValue(@"openaiModel", @"gpt-4o-mini") includeSystem:YES];
+    id cellularVal = [prefs objectForKey:@"allowCellularData"];
+    BOOL allowCellular = cellularVal ? [cellularVal boolValue] : YES;
+
+    BOOL useLocalAI = [prefs boolForKey:@"useLocalAI"];
+    NSString *provider = [[prefs stringForKey:@"provider"] lowercaseString] ?: @"gemini";
+    if ([provider isEqualToString:@"openai"]) provider = @"chatgpt";
+
+    NSString *sysPrompt = [prefs stringForKey:@"systemPrompt"];
+    if (sysPrompt.length == 0) sysPrompt = @"You are SiriAI. Answer concisely.";
+
+    BOOL isLocal = (useLocalAI || [provider isEqualToString:@"local"]);
+    NSMutableURLRequest *request = nil;
+
+    if (isLocal) {
+        NSString *urlStr = siriAINormalizeLocalURL([prefs stringForKey:@"localServerUrl"]);
+        NSURL *url = [NSURL URLWithString:urlStr];
+        if (!url) {
+            self.replyLabel.text = @"SIRIAI_LOCAL_BAD_URL — Invalid Local Server URL.";
+            return;
+        }
+        request = [NSMutableURLRequest requestWithURL:url];
+        request.HTTPMethod = @"POST";
+        request.timeoutInterval = 120.0;
+        request.allowsCellularAccess = YES;
+        [request setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
+
+        NSDictionary *body = @{
+            @"model": [prefs stringForKey:@"localModel"] ?: @"local-model",
+            @"max_tokens": @80,
+            @"messages": @[ @{ @"role": @"user", @"content": prompt } ]
+        };
+        request.HTTPBody = [NSJSONSerialization dataWithJSONObject:body options:0 error:nil];
+    } else if ([provider isEqualToString:@"chatgpt"]) {
+        NSString *apiKey = [[prefs stringForKey:@"openaiApiKey"] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] ?: @"";
+        if (apiKey.length == 0) {
+            self.replyLabel.text = @"SIRIAI_NO_API_KEY — Please paste your paid OpenAI API key in Settings → SiriAI.";
+            return;
+        }
+        NSString *model = [prefs stringForKey:@"chatgptModel"] ?: @"gpt-4.1-mini";
+        request = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:@"https://api.openai.com/v1/chat/completions"]];
+        request.HTTPMethod = @"POST";
+        request.timeoutInterval = 90.0;
+        request.allowsCellularAccess = allowCellular;
+        [request setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
+        [request setValue:[NSString stringWithFormat:@"Bearer %@", apiKey] forHTTPHeaderField:@"Authorization"];
+
+        NSDictionary *body = @{
+            @"model": model,
+            @"messages": @[
+                @{ @"role": @"system", @"content": sysPrompt },
+                @{ @"role": @"user", @"content": prompt }
+            ]
+        };
+        request.HTTPBody = [NSJSONSerialization dataWithJSONObject:body options:0 error:nil];
     } else {
-        [self sendGeminiRequest:prompt];
-    }
-}
-
-- (void)sendOpenAICompatibleRequest:(NSString *)prompt urlStr:(NSString *)urlStr apiKey:(NSString *)apiKey model:(NSString *)model includeSystem:(BOOL)includeSystem {
-    NSURL *url = [NSURL URLWithString:urlStr];
-    if (!url) { self.replyLabel.text = @"Invalid URL."; return; }
-    NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:url];
-    req.HTTPMethod = @"POST";
-    req.timeoutInterval = 90;
-    [req setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
-    if ([apiKey isKindOfClass:[NSString class]] && apiKey.length > 0) {
-        [req setValue:[NSString stringWithFormat:@"Bearer %@", apiKey] forHTTPHeaderField:@"Authorization"];
-    }
-    NSMutableArray *messages = [NSMutableArray array];
-    if (includeSystem) {
-        [messages addObject:@{@"role": @"system", @"content": @"You are SiriAI, a concise helpful assistant."}];
-    }
-    [messages addObject:@{@"role": @"user", @"content": prompt}];
-    NSMutableDictionary *body = [@{@"model": model ?: @"local", @"messages": messages} mutableCopy];
-    if (!includeSystem && SiriAIIsA10OrOlder()) body[@"max_tokens"] = @80;
-    req.HTTPBody = [NSJSONSerialization dataWithJSONObject:body options:0 error:nil];
-
-    __weak typeof(self) weakSelf = self;
-    [[[NSURLSession sharedSession] dataTaskWithRequest:req completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
-        NSInteger code = [(NSHTTPURLResponse *)response statusCode];
-        NSString *text = nil;
-        if (error) {
-            text = error.localizedDescription;
-        } else if (data) {
-            NSDictionary *json = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
-            NSArray *choices = [json isKindOfClass:[NSDictionary class]] ? json[@"choices"] : nil;
-            if ([choices isKindOfClass:[NSArray class]] && choices.count > 0) {
-                text = choices[0][@"message"][@"content"];
-            }
-            if (!text || text.length == 0) {
-                NSDictionary *errObj = [json isKindOfClass:[NSDictionary class]] ? json[@"error"] : nil;
-                text = errObj[@"message"]
-                    ? [NSString stringWithFormat:@"Server (HTTP %ld): %@", (long)code, errObj[@"message"]]
-                    : [NSString stringWithFormat:@"Empty reply (HTTP %ld)", (long)code];
-            }
+        NSString *apiKey = [[prefs stringForKey:@"apiKey"] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] ?: @"";
+        if (apiKey.length == 0) {
+            self.replyLabel.text = @"SIRIAI_NO_API_KEY — Please paste your Gemini API key in Settings → SiriAI.";
+            return;
         }
-        [weakSelf showAndSpeak:text ?: @"No response."];
-    }] resume];
-}
+        NSString *model = [prefs stringForKey:@"model"] ?: @"gemini-3.5-flash-lite";
+        NSString *think = [[prefs stringForKey:@"thinkingLevel"] lowercaseString] ?: @"low";
+        BOOL isG4 = [[model lowercaseString] hasPrefix:@"gemini-4"];
+        NSString *thinkLevel = [think isEqualToString:@"off"] ? (isG4 ? @"LOW" : @"MINIMAL") :
+                               [think isEqualToString:@"medium"] ? @"MEDIUM" :
+                               [think isEqualToString:@"high"] ? @"HIGH" : @"LOW";
 
-- (void)sendGeminiRequest:(NSString *)prompt {
-    NSString *key = SiriAIPrefValue(@"geminiApiKey", @"");
-    if (![key isKindOfClass:[NSString class]] || key.length == 0) {
-        self.replyLabel.text = @"Add your Gemini API Key in SiriAI Settings.";
-        return;
+        NSString *urlStr = [NSString stringWithFormat:@"https://generativelanguage.googleapis.com/v1beta/models/%@:generateContent", model];
+        request = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:urlStr]];
+        request.HTTPMethod = @"POST";
+        request.timeoutInterval = 90.0;
+        request.allowsCellularAccess = allowCellular;
+        [request setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
+        [request setValue:apiKey forHTTPHeaderField:@"x-goog-api-key"];
+
+        NSDictionary *body = @{
+            @"systemInstruction": @{ @"parts": @[@{ @"text": sysPrompt }] },
+            @"generationConfig": @{ @"thinkingConfig": @{ @"thinkingLevel": thinkLevel } },
+            @"contents": @[ @{ @"role": @"user", @"parts": @[@{ @"text": prompt }] } ]
+        };
+        request.HTTPBody = [NSJSONSerialization dataWithJSONObject:body options:0 error:nil];
     }
-    NSString *model = SiriAIPrefValue(@"geminiModel", @"gemini-3.5-flash");
-    NSString *urlStr = [NSString stringWithFormat:@"https://generativelanguage.googleapis.com/v1beta/models/%@:generateContent?key=%@", model, key];
-    NSURL *url = [NSURL URLWithString:urlStr];
-    if (!url) return;
 
-    NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:url];
-    req.HTTPMethod = @"POST";
-    req.timeoutInterval = 90;
-    [req setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
-
-    NSString *thinking = SiriAIPrefValue(@"geminiThinking", @"LOW");
-    if ([model isEqualToString:@"gemini-4-hydrogen"] && [thinking isEqualToString:@"MINIMAL"]) thinking = @"LOW";
-    NSDictionary *body = @{
-        @"contents": @[@{@"parts": @[@{@"text": prompt}]}],
-        @"generationConfig": @{@"thinkingConfig": @{@"thinkingLevel": thinking}}
-    };
-    req.HTTPBody = [NSJSONSerialization dataWithJSONObject:body options:0 error:nil];
-
-    __weak typeof(self) weakSelf = self;
-    [[[NSURLSession sharedSession] dataTaskWithRequest:req completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
-        NSInteger code = [(NSHTTPURLResponse *)response statusCode];
-        NSString *text = nil;
-        if (error) {
-            text = error.localizedDescription;
-        } else if (data) {
-            NSDictionary *json = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
-            NSArray *cands = [json isKindOfClass:[NSDictionary class]] ? json[@"candidates"] : nil;
-            if ([cands isKindOfClass:[NSArray class]] && cands.count > 0) {
-                NSArray *parts = cands[0][@"content"][@"parts"];
-                if ([parts isKindOfClass:[NSArray class]] && parts.count > 0) text = parts[0][@"text"];
+    [[[NSURLSession sharedSession] dataTaskWithRequest:request completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (error) {
+                NSString *code = siriAIStopCodeForError(error, isLocal);
+                NSString *hint = isLocal ? @" Tap Start Local Server and wait 5–10s." : @"";
+                self.replyLabel.text = [NSString stringWithFormat:@"%@ — %@%@", code, error.localizedDescription, hint];
+                return;
             }
-            if (!text || text.length == 0) {
-                NSDictionary *errObj = [json isKindOfClass:[NSDictionary class]] ? json[@"error"] : nil;
-                text = errObj[@"message"]
-                    ? [NSString stringWithFormat:@"Gemini (HTTP %ld): %@", (long)code, errObj[@"message"]]
-                    : [NSString stringWithFormat:@"Empty reply (HTTP %ld)", (long)code];
+            NSHTTPURLResponse *httpResp = [response isKindOfClass:[NSHTTPURLResponse class]] ? (NSHTTPURLResponse *)response : nil;
+            NSError *parseErr = nil;
+            NSDictionary *json = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:&parseErr] : nil;
+            if (parseErr || ![json isKindOfClass:[NSDictionary class]]) {
+                NSString *code = isLocal ? @"SIRIAI_LOCAL_BAD_JSON" : siriAIStopCodeForHTTP(httpResp.statusCode, NO);
+                self.replyLabel.text = [NSString stringWithFormat:@"%@ — HTTP %ld unreadable response.", code, (long)httpResp.statusCode];
+                return;
             }
-        }
-        [weakSelf showAndSpeak:text ?: @"No response."];
+            NSDictionary *apiError = json[@"error"];
+            if ([apiError isKindOfClass:[NSDictionary class]]) {
+                NSString *code = siriAIStopCodeForHTTP(httpResp.statusCode, isLocal);
+                NSString *msg = apiError[@"message"] ?: @"Unknown error";
+                self.replyLabel.text = [NSString stringWithFormat:@"%@ — %@ (HTTP %ld)", code, msg, (long)httpResp.statusCode];
+                return;
+            }
+
+            NSString *reply = nil;
+            if ([provider isEqualToString:@"gemini"] && !isLocal) {
+                NSArray *parts = json[@"candidates"][0][@"content"][@"parts"];
+                NSMutableString *buf = [NSMutableString string];
+                for (NSDictionary *p in parts) {
+                    if ([p[@"text"] isKindOfClass:[NSString class]]) [buf appendString:p[@"text"]];
+                }
+                reply = [buf stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+            } else {
+                NSString *c = json[@"choices"][0][@"message"][@"content"];
+                reply = [c isKindOfClass:[NSString class]] ? [c stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] : @"";
+            }
+
+            if (reply.length == 0) {
+                NSString *code = isLocal ? @"SIRIAI_LOCAL_EMPTY_REPLY" : @"SIRIAI_SERVER_ERROR";
+                reply = [NSString stringWithFormat:@"%@ — HTTP %ld returned an empty response.", code, (long)httpResp.statusCode];
+            }
+            self.replyLabel.text = reply;
+        });
     }] resume];
-}
-
-- (void)showAndSpeak:(NSString *)text {
-    dispatch_async(dispatch_get_main_queue(), ^{
-        self.replyLabel.text = text;
-        AVSpeechUtterance *u = [AVSpeechUtterance speechUtteranceWithString:text];
-        [self.synthesizer speakUtterance:u];
-    });
 }
 
 @end
 
-#pragma mark - Root List Controller
-
-@interface SiriAIRootListController : PSListController <NSURLSessionDownloadDelegate>
-@property (nonatomic, strong) NSDictionary *downloadingModel;
-@property (nonatomic, strong) NSURLSessionDownloadTask *downloadTask;
-@end
+// -----------------------------------------------------------------------------
+// Root List Controller
+// -----------------------------------------------------------------------------
 
 @implementation SiriAIRootListController
 
 - (NSArray *)specifiers {
     if (!_specifiers) {
-        _specifiers = [[self loadSpecifiersFromPlistName:@"Root" target:self] mutableCopy];
+        _specifiers = [self loadSpecifiersFromPlistName:@"Root" target:self];
     }
     return _specifiers;
 }
 
-- (void)openLocalModelLibrary {
-    [self.navigationController pushViewController:[[SiriAILocalModelLibraryController alloc] initWithStyle:UITableViewStyleInsetGrouped] animated:YES];
-}
-
-- (void)downloadSelectedModel {
-    if (self.downloadTask) {
-        SiriAIShowAlert(self, @"Downloading", @"Wait for the current download to finish.");
-        return;
-    }
-    NSString *modelId = SiriAIPrefValue(@"localModelId", @"smollm2-135m-q4");
-    NSDictionary *m = SiriAIFindLocalModel(modelId);
-    if (!m) return;
-    SiriAIEnsureModelsDir();
-    self.downloadingModel = m;
-    NSURLSession *session = [NSURLSession sessionWithConfiguration:[NSURLSessionConfiguration defaultSessionConfiguration] delegate:self delegateQueue:[NSOperationQueue mainQueue]];
-    self.downloadTask = [session downloadTaskWithURL:[NSURL URLWithString:m[@"url"]]];
-    [self.downloadTask resume];
-    SiriAIShowAlert(self, @"Downloading", [NSString stringWithFormat:@"Downloading %@...", m[@"title"]]);
-}
-
-- (void)URLSession:(NSURLSession *)session downloadTask:(NSURLSessionDownloadTask *)downloadTask didFinishDownloadingToURL:(NSURL *)location {
-    if (!self.downloadingModel) return;
-    NSString *dest = [kSiriAIModelsDir stringByAppendingPathComponent:self.downloadingModel[@"file"]];
-    NSFileManager *fm = [NSFileManager defaultManager];
-    [fm removeItemAtPath:dest error:nil];
-    NSError *err = nil;
-    [fm moveItemAtURL:location toURL:[NSURL fileURLWithPath:dest] error:&err];
-    if (!err) {
-        SiriAISetPrefValue(@"localModelPath", dest);
-        SiriAIShowAlert(self, @"Saved", self.downloadingModel[@"title"]);
-    } else {
-        SiriAIShowAlert(self, @"Save Failed", err.localizedDescription);
-    }
-    self.downloadTask = nil;
-    self.downloadingModel = nil;
-}
-
-- (void)URLSession:(NSURLSession *)session task:(NSURLSessionTask *)task didCompleteWithError:(NSError *)error {
-    if (error) SiriAIShowAlert(self, @"Download Error", error.localizedDescription);
-    self.downloadTask = nil;
-    self.downloadingModel = nil;
-}
-
-- (void)startLocalServer {
-    NSString *modelId = SiriAIPrefValue(@"localModelId", @"smollm2-135m-q4");
-    NSDictionary *m = SiriAIFindLocalModel(modelId);
-    NSString *modelPath = SiriAIPrefValue(@"localModelPath", [kSiriAIModelsDir stringByAppendingPathComponent:m[@"file"]]);
-    if (![[NSFileManager defaultManager] fileExistsAtPath:modelPath]) {
-        SiriAIShowAlert(self, @"No Model Downloaded", @"Tap Download Selected Model first.");
-        return;
-    }
-    if (![[NSFileManager defaultManager] fileExistsAtPath:kSiriAILlamaServerPath]) {
-        SiriAIShowAlert(self, @"Server Missing", @"siriai-llama-server not found.");
-        return;
-    }
-    SiriAIStopLlamaServer();
-    BOOL lowRAM = SiriAIIsA10OrOlder();
-    const char *ctx = lowRAM ? "512" : "1024";
-    const char *threads = lowRAM ? "2" : "4";
-    char *args[] = {
-        (char *)[kSiriAILlamaServerPath UTF8String],
-        "-m", (char *)[modelPath UTF8String],
-        "-c", (char *)ctx,
-        "-t", (char *)threads,
-        "--host", "127.0.0.1",
-        "--port", "8080",
-        NULL
-    };
-    int status = posix_spawn(&gSiriAILlamaPID, [kSiriAILlamaServerPath UTF8String], NULL, NULL, args, environ);
-    SiriAIShowAlert(self, status == 0 ? @"Local Server Started" : @"Start Failed",
-                    status == 0 ? [NSString stringWithFormat:@"Running (-c %s -t %s) on 127.0.0.1:8080", ctx, threads]
-                                : [NSString stringWithFormat:@"posix_spawn returned %d", status]);
-}
-
-- (void)stopLocalServer {
-    SiriAIStopLlamaServer();
-    SiriAIShowAlert(self, @"Stopped", @"Local server stopped.");
-}
-
-- (void)downloadWhisperModel {
-    SiriAIEnsureModelsDir();
-    SiriAIShowAlert(self, @"Downloading", @"Downloading Whisper offline voice model (32 MB)...");
-    [[[NSURLSession sharedSession] downloadTaskWithURL:[NSURL URLWithString:kSiriAIWhisperURL] completionHandler:^(NSURL *location, NSURLResponse *response, NSError *error) {
-        if (error || !location) {
-            SiriAIShowAlert(self, @"Failed", error.localizedDescription ?: @"Unknown error");
-            return;
-        }
-        NSString *dest = [kSiriAIModelsDir stringByAppendingPathComponent:kSiriAIWhisperFilename];
-        [[NSFileManager defaultManager] removeItemAtPath:dest error:nil];
-        NSError *mvErr = nil;
-        [[NSFileManager defaultManager] moveItemAtURL:location toURL:[NSURL fileURLWithPath:dest] error:&mvErr];
-        SiriAIShowAlert(self, mvErr ? @"Error" : @"Saved", mvErr ? mvErr.localizedDescription : @"Offline Voice Model installed.");
-    }] resume];
+- (void)openSiriAIChat {
+    SiriAIChatViewController *vc = [[SiriAIChatViewController alloc] init];
+    [self.navigationController pushViewController:vc animated:YES];
 }
 
 - (void)openFilesInstalled {
-    [self.navigationController pushViewController:[[SiriAIFilesInstalledController alloc] initWithStyle:UITableViewStyleInsetGrouped] animated:YES];
+    SiriAIFilesViewController *vc = [[SiriAIFilesViewController alloc] initWithStyle:UITableViewStyleInsetGrouped];
+    [self.navigationController pushViewController:vc animated:YES];
 }
 
-- (void)openOrbChat {
-    [self.navigationController pushViewController:[[SiriAIOrbChatViewController alloc] init] animated:YES];
+- (void)openTips {
+    SiriAIInfoViewController *vc = [[SiriAIInfoViewController alloc] init];
+    vc.pageTitle = @"Tips & Features";
+    vc.bodyText =
+        @"FEATURES & HOW TO ENABLE\n\n"
+        @"• Gemini (Default)\n"
+        @"  Pick Gemini under AI Provider, paste your API key in Gemini API Key, choose any Gemini 3.x or 4.x model, and tap Apply & Respring.\n\n"
+        @"• ChatGPT (Paid) (beta)\n"
+        @"  Pick ChatGPT (beta) under AI Provider, paste your paid OpenAI API key (sk-...), choose a model, and tap Apply & Respring.\n\n"
+        @"• Local AI (Offline, llama.cpp)\n"
+        @"  Turn ON Use Local AI (beta) or pick Local AI. Make sure the Local Server URL uses http:// (not https://): http://127.0.0.1:8080/v1/chat/completions. Wait 5–10 seconds after starting the local server on A10 devices.\n\n"
+        @"• Open SiriAI (Orb + Chat)\n"
+        @"  Tap Open SiriAI (Orb + Chat) right here in Settings to test online or offline with the frosted glass orb.\n\n"
+        @"• Use Classic Siri\n"
+        @"  Turn ON Use Classic Siri anytime to get normal Apple Siri back without uninstalling.\n\n"
+        @"• Allow Cellular Data\n"
+        @"  Leave ON so Gemini and ChatGPT work on both Wi-Fi and mobile data.\n\n"
+        @"• Files Installed\n"
+        @"  Check bundled engines (siriai-llama-server, siriai-whisper-cli) and downloaded models. Swipe left on any model to delete it.";
+    [self.navigationController pushViewController:vc animated:YES];
 }
 
-- (void)respringDevice {
-    SiriAIStopLlamaServer();
-    pid_t pid;
-    char *args[] = { "/usr/bin/sbreload", NULL };
-    posix_spawn(&pid, "/usr/bin/sbreload", NULL, NULL, args, environ);
+- (void)openStopCodes {
+    SiriAIInfoViewController *vc = [[SiriAIInfoViewController alloc] init];
+    vc.pageTitle = @"Stop Codes";
+    vc.bodyText =
+        @"ONLINE STOP CODES (GEMINI / CHATGPT)\n\n"
+        @"• SIRIAI_NO_API_KEY\n  API key is empty. Paste your Gemini or OpenAI key in Settings.\n\n"
+        @"• SIRIAI_INVALID_KEY\n  HTTP 401 / 403. Wrong, expired, or blocked API key.\n\n"
+        @"• SIRIAI_BAD_MODEL\n  HTTP 404 or blocked model (< Gemini 3.x). Pick a supported model.\n\n"
+        @"• SIRIAI_RATE_LIMIT\n  HTTP 429. Quota hit or too many requests. Wait a minute or switch model.\n\n"
+        @"• SIRIAI_SERVER_ERROR\n  HTTP 500–503. Google or OpenAI server issue. Try again soon.\n\n"
+        @"• SIRIAI_NO_INTERNET\n  Offline, DNS failed, or cellular blocked. Check Wi-Fi or turn ON Allow Cellular Data.\n\n"
+        @"LOCAL AI STOP CODES (LLAMA.CPP)\n\n"
+        @"• SIRIAI_SERVER_ERROR_LOCAL_AI\n  Local server crashed or returned HTTP 500–502. Restart the local server.\n\n"
+        @"• SIRIAI_LOCAL_OFFLINE\n  Could not reach 127.0.0.1:8080. Start the local server and wait 5–10s.\n\n"
+        @"• SIRIAI_LOCAL_TIMEOUT\n  Local AI took too long on A10. Try a smaller .gguf model.\n\n"
+        @"• SIRIAI_LOCAL_BAD_URL\n  Invalid Local Server URL. Use http://127.0.0.1:8080/v1/chat/completions.\n\n"
+        @"• SIRIAI_LOCAL_MODEL_MISSING\n  HTTP 404 from local server. No .gguf loaded or wrong path.\n\n"
+        @"• SIRIAI_LOCAL_ENGINE_BUSY\n  HTTP 429 / 503. Model is still loading — wait 5–10s.\n\n"
+        @"• SIRIAI_LOCAL_BAD_JSON\n  Local server returned unreadable non-JSON output.\n\n"
+        @"• SIRIAI_LOCAL_EMPTY_REPLY\n  HTTP 200 with blank output text.";
+    [self.navigationController pushViewController:vc animated:YES];
+}
+
+- (void)respring {
+    notify_post(kPrefsChangedNotification);
+    char *killArgs[] = { "killall", "-9", "siriai-llama-server", NULL };
+    siriAIRunCmd("/usr/bin/killall", killArgs);
+    char *sbArgs[] = { "sbreload", NULL };
+    siriAIRunCmd("/usr/bin/sbreload", sbArgs);
 }
 
 @end

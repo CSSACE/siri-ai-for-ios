@@ -63,10 +63,12 @@ jobs:
         run: |
           git clone --depth 1 https://github.com/ggml-org/whisper.cpp.git /tmp/whisper.cpp
           python3 - << 'EOF'
+          import re
           p = "/tmp/whisper.cpp/examples/common-whisper.cpp"
           with open(p, "r") as f:
               s = f.read()
-          s = s.replace("system(command.c_str())", "(-1 /* disabled for iOS SDK */)")
+          s, n = re.subn(r'\bint\s+ret\s*=\s*system\([^;]*\);', 'int ret = -1; /* disabled for iOS SDK */', s)
+          print(f"Patched {n} system() call(s) in common-whisper.cpp")
           with open(p, "w") as f:
               f.write(s)
           EOF

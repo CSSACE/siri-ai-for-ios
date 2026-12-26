@@ -1,0 +1,128 @@
+{
+  "minVersion": "0.1",
+  "headerImage": "https://raw.githubusercontent.com/terenceethan33/siri-ai-for-rootful-ios/main/Prefs/Resources/icon.png",
+  "tintColor": "#5E5CE6",
+  "class": "DepictionTabView",
+  "tabs": [
+    {
+      "tabname": "Details",
+      "class": "DepictionStackView",
+      "views": [
+        {
+          "class": "DepictionSubheaderView",
+          "useMargins": true,
+          "title": "SiriAI"
+        },
+        {
+          "class": "DepictionMarkdownView",
+          "markdown": "Replace Apple Siri on rootful iOS 15–16 with **Gemini**, **ChatGPT (Paid) (beta)**, or **Local AI** powered by `llama.cpp` and `whisper.cpp`.\n\nIncludes a frosted **Orb + Chat** overlay (double-tap the status bar anywhere or open from Settings) and a **Files Installed** manager."
+        },
+        {
+          "class": "DepictionSeparatorView"
+        },
+        {
+          "class": "DepictionTableTextView",
+          "title": "Version",
+          "text": "2.0"
+        },
+        {
+          "class": "DepictionTableTextView",
+          "title": "Compatibility",
+          "text": "iOS 15.0 – 16.x (Rootful)"
+        },
+        {
+          "class": "DepictionTableTextView",
+          "title": "Developer",
+          "text": "terenceethan33"
+        }
+      ]
+    },
+    {
+      "tabname": "Changelog",
+      "class": "DepictionStackView",
+      "views": [
+        {
+          "class": "DepictionSubheaderView",
+          "useMargins": true,
+          "title": "2.0"
+        },
+        {
+          "class": "DepictionMarkdownView",
+          "markdown": "- Full 2.0 release\n- Removed OpenRouter\n- Added Files Installed page with swipe-to-delete\n- Bundled whisper.cpp CLI (`siriai-whisper-cli`)\n- Added double-tap status bar offline Orb + Chat overlay\n- Restored real Siri replacement hooks and Sileo depiction"
+        },
+        {
+          "class": "DepictionSeparatorView"
+        },
+        {
+          "class": "DepictionSubheaderView",
+          "useMargins": true,
+          "title": "v2.0beta5Patched"
+        },
+        {
+          "class": "DepictionMarkdownView",
+          "markdown": "**Bugs fixed**\n- Fix the bug when you change the setting or set up Siri it wouldn't respond"
+        },
+        {
+          "class": "DepictionSeparatorView"
+        },
+        {
+          "class": "DepictionSubheaderView",
+          "useMargins": true,
+          "title": "v2.0beta5"
+        },
+        {
+          "class": "DepictionMarkdownView",
+          "markdown": "**Bugs fixed**\n- Fixed a respring loop caused by unsafe preference loading on startup\n- Fixed Apply & Respring by stopping siriai-llama-server first and using sbreload\n- Fixed Hey Siri / audio session getting stuck after SiriAI speaks\n- Fixed Local AI empty replies with Gemma 3 (removed system role message)\n- Fixed Local AI hiding real server errors behind \"No answer returned.\"\n- Fixed slow Local AI responses on A10 (lowered max_tokens to 80)\n\n**Added features**\n- Added nested Settings pages: Local AI (beta), Voices, and Model Selection (Gemini / ChatGPT)\n- Added Use Classic Siri toggle\n- Added Allow Cellular Data toggle (auto-switches to Local AI when offline or on cellular with toggle off)\n- Added Open SiriAI (Orb + Chat) inside Settings with pulsing Siri orb and frosted-glass text box (works online and offline)\n- Added offline voice model download button (ggml-tiny.en-q5_1.bin, 32 MB) in Voices"
+        },
+        {
+          "class": "DepictionSeparatorView"
+        },
+        {
+          "class": "DepictionSubheaderView",
+          "useMargins": true,
+          "title": "v1.4"
+        },
+        {
+          "class": "DepictionMarkdownView",
+          "markdown": "**Bugs fixed**\n- None\n\n**Added Features**\n- Removed Siri top text box like safari, news, and etc\n- Move the text from Like LPM warning to Siri text box"
+        },
+        {
+          "class": "DepictionSeparatorView"
+        },
+        {
+          "class": "DepictionSubheaderView",
+          "useMargins": true,
+          "title": "v1.3"
+        },
+        {
+          "class": "DepictionMarkdownView",
+          "markdown": "**Bugs fixed**\n- None"
+        },
+        {
+          "class": "DepictionSeparatorView"
+        },
+        {
+          "class": "DepictionSubheaderView",
+          "useMargins": true,
+          "title": "v1.2"
+        },
+        {
+          "class": "DepictionMarkdownView",
+          "markdown": "**Bugs fixed**\n- None\n\n**New features**\n- New text box and copy"
+        },
+        {
+          "class": "DepictionSeparatorView"
+        },
+        {
+          "class": "DepictionSubheaderView",
+          "useMargins": true,
+          "title": "v1.0"
+        },
+        {
+          "class": "DepictionMarkdownView",
+          "markdown": "- INITIAL RELEASE"
+        }
+      ]
+    }
+  ]
+}

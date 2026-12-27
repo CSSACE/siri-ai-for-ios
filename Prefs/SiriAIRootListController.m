@@ -5,6 +5,7 @@
 #import <spawn.h>
 #import <sys/wait.h>
 #import <unistd.h>
+#import <fcntl.h>
 #import <notify.h>
 
 extern char **environ;
@@ -14,6 +15,7 @@ extern char **environ;
 #define kModelsDir @"/var/mobile/Library/Application Support/SiriAI/models"
 #define kLlamaPath ROOT_PATH_NS(@"/usr/bin/siriai-llama-server")
 #define kWhisperPath ROOT_PATH_NS(@"/usr/bin/siriai-whisper-cli")
+#define kLlamaLogPath "/tmp/siriai-llama.log"
 
 static NSString *siriAIStopCodeForError(NSError *error, BOOL isLocal) {
     if (!error) return isLocal ? @"SIRIAI_SERVER_ERROR_LOCAL_AI" : @"SIRIAI_SERVER_ERROR";
@@ -69,6 +71,26 @@ static void siriAIRunCmd(const char *path, char *const argv[]) {
         int status = 0;
         waitpid(pid, &status, 0);
     }
+}
+
+static BOOL siriAISpawnDetached(const char *path, char *const argv[]) {
+    posix_spawn_file_actions_t actions;
+    posix_spawn_file_actions_init(&actions);
+    posix_spawn_file_actions_addopen(&actions, STDIN_FILENO, "/dev/null", O_RDONLY, 0);
+    posix_spawn_file_actions_addopen(&actions, STDOUT_FILENO, kLlamaLogPath, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    posix_spawn_file_actions_addopen(&actions, STDERR_FILENO, kLlamaLogPath, O_WRONLY | O_CREAT | O_APPEND, 0644);
+
+    posix_spawnattr_t attr;
+    posix_spawnattr_init(&attr);
+    posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETPGROUP);
+    posix_spawnattr_setpgroup(&attr, 0);
+
+    pid_t pid = 0;
+    int rc = posix_spawn(&pid, path, &actions, &attr, argv, environ);
+
+    posix_spawnattr_destroy(&attr);
+    posix_spawn_file_actions_destroy(&actions);
+    return (rc == 0 && pid > 0);
 }
 
 static NSString *siriAIFormatBytes(unsigned long long bytes) {
@@ -400,10 +422,23 @@ static NSString *siriAIFormatBytes(unsigned long long bytes) {
 }
 @end
 
+@interface SiriAIRootListController () <NSURLSessionDownloadDelegate>
+@property (nonatomic, strong) UIAlertController *downloadAlert;
+@property (nonatomic, strong) NSURLSessionDownloadTask *downloadTask;
+@property (nonatomic, copy) NSString *downloadFilename;
+@end
+
 @implementation SiriAIRootListController
 - (NSArray *)specifiers {
     if (!_specifiers) { _specifiers = [self loadSpecifiersFromPlistName:@"Root" target:self]; }
     return _specifiers;
+}
+- (void)showAlertTitle:(NSString *)title message:(NSString *)message {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        UIAlertController *ac = [UIAlertController alertControllerWithTitle:title message:message preferredStyle:UIAlertControllerStyleAlert];
+        [ac addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
+        [self presentViewController:ac animated:YES completion:nil];
+    });
 }
 - (void)openSiriAIChat {
     [self.navigationController pushViewController:[[SiriAIChatViewController alloc] init] animated:YES];
@@ -418,7 +453,7 @@ static NSString *siriAIFormatBytes(unsigned long long bytes) {
         @"FEATURES & HOW TO ENABLE\n\n"
         @"• Gemini (Default)\n  Pick Gemini under AI Provider, paste your API key, pick any Gemini 3.x or 4.x model, and tap Apply & Respring.\n\n"
         @"• ChatGPT (Paid) (beta)\n  Pick ChatGPT (beta), paste your paid OpenAI API key (sk-...), pick a model, and tap Apply & Respring.\n\n"
-        @"• Local AI (Offline, llama.cpp)\n  Turn ON Use Local AI (beta). Use http://127.0.0.1:8080/v1/chat/completions (not https://). Wait 5–10s after starting on A10.\n\n"
+        @"• Local AI (Offline, llama.cpp)\n  Download a .gguf model below, turn ON Use Local AI (beta), tap Start Local Server, and wait 5–10s on A10. Use http://127.0.0.1:8080/v1/chat/completions (not https://).\n\n"
         @"• Open SiriAI (Orb + Chat)\n  Test online or offline inside Settings with the frosted orb.\n\n"
         @"• Use Classic Siri\n  Toggle ON anytime to get normal Apple Siri back.\n\n"
         @"• Allow Cellular Data\n  Leave ON so Gemini and ChatGPT work on mobile data and Wi-Fi.\n\n"
@@ -447,6 +482,162 @@ static NSString *siriAIFormatBytes(unsigned long long bytes) {
         @"• SIRIAI_LOCAL_EMPTY_REPLY — HTTP 200 with blank reply.";
     [self.navigationController pushViewController:vc animated:YES];
 }
+
+- (NSString *)resolveLocalModelPath {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    [fm createDirectoryAtPath:kModelsDir withIntermediateDirectories:YES attributes:nil error:nil];
+
+    CFPreferencesAppSynchronize((__bridge CFStringRef)kPrefsSuite);
+    NSUserDefaults *prefs = [[NSUserDefaults alloc] initWithSuiteName:kPrefsSuite];
+    NSString *selected = [prefs stringForKey:@"localModel"];
+    if (selected.length > 0) {
+        NSString *preferredPath = [kModelsDir stringByAppendingPathComponent:selected];
+        if ([fm fileExistsAtPath:preferredPath]) return preferredPath;
+    }
+
+    NSArray *files = [fm contentsOfDirectoryAtPath:kModelsDir error:nil];
+    for (NSString *f in files) {
+        if ([[f lowercaseString] hasSuffix:@".gguf"]) {
+            return [kModelsDir stringByAppendingPathComponent:f];
+        }
+    }
+    return nil;
+}
+
+- (void)startLocalServer {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    if (![fm isExecutableFileAtPath:kLlamaPath]) {
+        [self showAlertTitle:@"SIRIAI_LOCAL_OFFLINE" message:[NSString stringWithFormat:@"siriai-llama-server was not found at %@.", kLlamaPath]];
+        return;
+    }
+
+    NSString *modelPath = [self resolveLocalModelPath];
+    if (!modelPath) {
+        [self showAlertTitle:@"SIRIAI_LOCAL_MODEL_MISSING" message:@"No .gguf model downloaded yet. Tap Download Qwen 2.5 0.5B or Download Gemma 3 1B below first."];
+        return;
+    }
+
+    const char *killallPath = ROOT_PATH("/usr/bin/killall");
+    if (access(killallPath, X_OK) != 0) killallPath = "/usr/bin/killall";
+    char *killArgs[] = { "killall", "-9", "siriai-llama-server", NULL };
+    siriAIRunCmd(killallPath, killArgs);
+
+    char *serverArgs[] = {
+        "siriai-llama-server",
+        "-m", (char *)[modelPath fileSystemRepresentation],
+        "--host", "127.0.0.1",
+        "--port", "8080",
+        "-c", "512",
+        "-t", "2",
+        NULL
+    };
+
+    BOOL spawned = siriAISpawnDetached([kLlamaPath fileSystemRepresentation], serverArgs);
+    if (!spawned) {
+        [self showAlertTitle:@"SIRIAI_SERVER_ERROR_LOCAL_AI" message:@"Failed to launch siriai-llama-server."];
+        return;
+    }
+
+    NSString *modelName = [modelPath lastPathComponent];
+    [self showAlertTitle:@"Starting Local Server" message:[NSString stringWithFormat:@"Loading %@ on 127.0.0.1:8080.\nWait 5–10 seconds on A10, then test in Open SiriAI (Orb + Chat).", modelName]];
+}
+
+- (void)stopLocalServer {
+    const char *killallPath = ROOT_PATH("/usr/bin/killall");
+    if (access(killallPath, X_OK) != 0) killallPath = "/usr/bin/killall";
+    char *killArgs[] = { "killall", "-9", "siriai-llama-server", NULL };
+    siriAIRunCmd(killallPath, killArgs);
+    [self showAlertTitle:@"Local Server Stopped" message:@"siriai-llama-server has been stopped."];
+}
+
+- (void)downloadQwenModel {
+    [self startDownloadFromURL:@"https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/main/qwen2.5-0.5b-instruct-q4_k_m.gguf"
+                      filename:@"qwen2.5-0.5b-instruct-q4_k_m.gguf"
+                         title:@"Downloading Qwen 2.5 0.5B"];
+}
+
+- (void)downloadGemmaModel {
+    [self startDownloadFromURL:@"https://huggingface.co/ggml-org/gemma-3-1b-it-GGUF/resolve/main/gemma-3-1b-it-Q4_K_M.gguf"
+                      filename:@"gemma-3-1b-it-Q4_K_M.gguf"
+                         title:@"Downloading Gemma 3 1B"];
+}
+
+- (void)startDownloadFromURL:(NSString *)urlStr filename:(NSString *)filename title:(NSString *)title {
+    if (self.downloadTask) {
+        [self showAlertTitle:@"Download In Progress" message:@"Please wait for the current download to finish or cancel it."];
+        return;
+    }
+    [[NSFileManager defaultManager] createDirectoryAtPath:kModelsDir withIntermediateDirectories:YES attributes:nil error:nil];
+    self.downloadFilename = filename;
+
+    self.downloadAlert = [UIAlertController alertControllerWithTitle:title message:@"Starting download..." preferredStyle:UIAlertControllerStyleAlert];
+    __weak typeof(self) weakSelf = self;
+    [self.downloadAlert addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:^(UIAlertAction *action) {
+        [weakSelf.downloadTask cancel];
+        weakSelf.downloadTask = nil;
+        weakSelf.downloadAlert = nil;
+    }]];
+    [self presentViewController:self.downloadAlert animated:YES completion:nil];
+
+    NSURLSession *session = [NSURLSession sessionWithConfiguration:[NSURLSessionConfiguration defaultSessionConfiguration] delegate:self delegateQueue:[NSOperationQueue mainQueue]];
+    self.downloadTask = [session downloadTaskWithURL:[NSURL URLWithString:urlStr]];
+    [self.downloadTask resume];
+}
+
+- (void)URLSession:(NSURLSession *)session downloadTask:(NSURLSessionDownloadTask *)downloadTask didWriteData:(int64_t)bytesWritten totalBytesWritten:(int64_t)totalBytesWritten totalBytesExpectedToWrite:(int64_t)totalBytesExpectedToWrite {
+    if (totalBytesExpectedToWrite > 0 && self.downloadAlert) {
+        double pct = (double)totalBytesWritten * 100.0 / (double)totalBytesExpectedToWrite;
+        self.downloadAlert.message = [NSString stringWithFormat:@"%.1f%% (%@ / %@)", pct, siriAIFormatBytes((unsigned long long)totalBytesWritten), siriAIFormatBytes((unsigned long long)totalBytesExpectedToWrite)];
+    }
+}
+
+- (void)URLSession:(NSURLSession *)session downloadTask:(NSURLSessionDownloadTask *)downloadTask didFinishDownloadingToURL:(NSURL *)location {
+    NSString *destPath = [kModelsDir stringByAppendingPathComponent:self.downloadFilename];
+    NSFileManager *fm = [NSFileManager defaultManager];
+    [fm removeItemAtPath:destPath error:nil];
+    NSError *moveErr = nil;
+    BOOL ok = [fm moveItemAtURL:location toURL:[NSURL fileURLWithPath:destPath] error:&moveErr];
+
+    UIAlertController *alert = self.downloadAlert;
+    self.downloadAlert = nil;
+    self.downloadTask = nil;
+
+    void (^doneBlock)(void) = ^{
+        if (ok) {
+            NSUserDefaults *prefs = [[NSUserDefaults alloc] initWithSuiteName:kPrefsSuite];
+            [prefs setObject:self.downloadFilename forKey:@"localModel"];
+            [prefs synchronize];
+            notify_post(kPrefsChangedNotification);
+            [self showAlertTitle:@"Download Complete" message:[NSString stringWithFormat:@"Saved %@.\nYou can now tap Start Local Server.", self.downloadFilename]];
+        } else {
+            [self showAlertTitle:@"Download Failed" message:moveErr.localizedDescription ?: @"Could not save model file."];
+        }
+    };
+
+    if (alert) {
+        [alert dismissViewControllerAnimated:YES completion:doneBlock];
+    } else {
+        doneBlock();
+    }
+}
+
+- (void)URLSession:(NSURLSession *)session task:(NSURLSessionTask *)task didCompleteWithError:(NSError *)error {
+    if (!error) return;
+    UIAlertController *alert = self.downloadAlert;
+    self.downloadAlert = nil;
+    self.downloadTask = nil;
+    if (error.code == NSURLErrorCancelled) return;
+
+    void (^errBlock)(void) = ^{
+        [self showAlertTitle:@"Download Failed" message:error.localizedDescription];
+    };
+    if (alert) {
+        [alert dismissViewControllerAnimated:YES completion:errBlock];
+    } else {
+        errBlock();
+    }
+}
+
 - (void)respring {
     notify_post(kPrefsChangedNotification);
     const char *killallPath = ROOT_PATH("/usr/bin/killall");

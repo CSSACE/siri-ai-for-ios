@@ -1,11 +1,23 @@
 #import <Foundation/Foundation.h>
 #import <UIKit/UIKit.h>
 #import <AVFoundation/AVFoundation.h>
+#import <rootless.h>
+#import <spawn.h>
+#import <sys/wait.h>
+#import <unistd.h>
+#import <fcntl.h>
 #import <notify.h>
+
+extern char **environ;
 
 #define kPrefsSuite @"com.terenceethan33.siriai"
 #define kPrefsChangedNotification "com.terenceethan33.siriai/prefsChanged"
 #define kReloadPrefsNotification "com.terenceethan33.siriai/ReloadPrefs"
+#define kModelsDir @"/var/mobile/Library/Application Support/SiriAI/models"
+#define kWhisperPath ROOT_PATH_NS(@"/usr/bin/siriai-whisper-cli")
+#define kWhisperModelName @"ggml-tiny.en-q5_1.bin"
+#define kSiriWavPath @"/tmp/siriai-siri-mic.wav"
+#define kSiriWhisperOutPath "/tmp/siriai-siri-whisper.txt"
 #define kSiriAIBoxTag 933015
 
 @interface AFRequestInfo : NSObject
@@ -64,10 +76,13 @@ static NSString *gVoiceId = @"";
 static NSString *gSystemPrompt = @"You are SiriAI. Answer concisely in 1 to 3 clear sentences suitable for voice playback.";
 
 static AVSpeechSynthesizer *gSynthesizer = nil;
+static AVAudioRecorder *gSiriRecorder = nil;
+static BOOL gSiriRecording = NO;
 static NSString *gLastHandledQuery = nil;
 static NSDate *gLastHandledDate = nil;
 static NSUInteger gActiveQueryId = 0;
 static __weak UIViewController *gActiveSiriVC = nil;
+static id gOfflineActionHelper = nil;
 
 static NSString *formatStopCodeForError(NSError *error, BOOL isLocal) {
     if (!error) return isLocal ? @"SIRIAI_SERVER_ERROR_LOCAL_AI" : @"SIRIAI_SERVER_ERROR";
@@ -229,6 +244,24 @@ static void speakTextIfEnabled(NSString *text) {
     });
 }
 
+static NSString *siriAIRunAndCapture(const char *path, char *const argv[], const char *outPath) {
+    posix_spawn_file_actions_t actions;
+    posix_spawn_file_actions_init(&actions);
+    posix_spawn_file_actions_addopen(&actions, STDIN_FILENO, "/dev/null", O_RDONLY, 0);
+    posix_spawn_file_actions_addopen(&actions, STDOUT_FILENO, outPath, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    posix_spawn_file_actions_addopen(&actions, STDERR_FILENO, "/dev/null", O_WRONLY, 0);
+
+    pid_t pid = 0;
+    int rc = posix_spawn(&pid, path, &actions, NULL, argv, environ);
+    posix_spawn_file_actions_destroy(&actions);
+    if (rc == 0 && pid > 0) {
+        int status = 0;
+        waitpid(pid, &status, 0);
+    }
+    NSString *raw = [NSString stringWithContentsOfFile:[NSString stringWithUTF8String:outPath] encoding:NSUTF8StringEncoding error:nil];
+    return raw ? [raw stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] : @"";
+}
+
 static UIView *findFullScreenSiriWindow(void) {
     if (gActiveSiriVC && gActiveSiriVC.view.window) {
         UIWindow *w = gActiveSiriVC.view.window;
@@ -266,11 +299,106 @@ static void removeSiriAIBottomBox(void) {
     });
 }
 
+static void dispatchAIQuery(NSString *query);
+static void showSiriAIBottomBox(NSString *queryText, NSString *replyText);
+
+@interface SiriAIOfflineActionHelper : NSObject
+- (void)offlineMicTapped;
+- (void)offlineTypeTapped;
+@end
+
+@implementation SiriAIOfflineActionHelper
+- (void)offlineMicTapped {
+    if (gSiriRecording) {
+        gSiriRecording = NO;
+        [gSiriRecorder stop];
+        gSiriRecorder = nil;
+        showSiriAIBottomBox(@"Offline Voice", @"Transcribing with whisper.cpp...");
+        NSString *whisperModel = [kModelsDir stringByAppendingPathComponent:kWhisperModelName];
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+            char *args[] = {
+                "siriai-whisper-cli",
+                "-m", (char *)[whisperModel fileSystemRepresentation],
+                "-t", "2",
+                "-f", (char *)[kSiriWavPath fileSystemRepresentation],
+                "-np", "-nt",
+                NULL
+            };
+            NSString *transcript = siriAIRunAndCapture([kWhisperPath fileSystemRepresentation], args, kSiriWhisperOutPath);
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (transcript.length == 0) {
+                    showSiriAIBottomBox(@"Offline Voice", @"Whisper heard nothing. Tap Offline Mic and speak closer, or tap Type.");
+                    return;
+                }
+                gLastHandledQuery = nil;
+                dispatchAIQuery(transcript);
+            });
+        });
+        return;
+    }
+
+    NSString *whisperModel = [kModelsDir stringByAppendingPathComponent:kWhisperModelName];
+    NSFileManager *fm = [NSFileManager defaultManager];
+    if (![fm isExecutableFileAtPath:kWhisperPath] || ![fm fileExistsAtPath:whisperModel]) {
+        showSiriAIBottomBox(@"Offline Siri", @"Download Offline Voice for Siri (32 MB) in Settings → SiriAI first, or tap Type.");
+        return;
+    }
+
+    AVAudioSessionRecordPermission perm = [[AVAudioSession sharedInstance] recordPermission];
+    BOOL hasUsageDesc = ([[NSBundle mainBundle] objectForInfoDictionaryKey:@"NSMicrophoneUsageDescription"] != nil);
+    if (perm == AVAudioSessionRecordPermissionDenied || (perm == AVAudioSessionRecordPermissionUndetermined && !hasUsageDesc)) {
+        showSiriAIBottomBox(@"Offline Siri", @"Mic unavailable in this view. Tap Type to ask Local AI offline.");
+        return;
+    }
+
+    AVAudioSession *session = [AVAudioSession sharedInstance];
+    [session setCategory:AVAudioSessionCategoryPlayAndRecord error:nil];
+    [session setActive:YES error:nil];
+
+    NSDictionary *settings = @{
+        AVFormatIDKey: @(kAudioFormatLinearPCM),
+        AVSampleRateKey: @16000.0,
+        AVNumberOfChannelsKey: @1,
+        AVLinearPCMBitDepthKey: @16,
+        AVLinearPCMIsBigEndianKey: @NO,
+        AVLinearPCMIsFloatKey: @NO
+    };
+    NSError *err = nil;
+    gSiriRecorder = [[AVAudioRecorder alloc] initWithURL:[NSURL fileURLWithPath:kSiriWavPath] settings:settings error:&err];
+    if (err || ![gSiriRecorder record]) {
+        showSiriAIBottomBox(@"Offline Siri", @"Could not access mic while Siri is listening. Tap Type to ask offline.");
+        return;
+    }
+    gSiriRecording = YES;
+    showSiriAIBottomBox(@"Listening Offline...", @"Speak now, then tap Stop & Ask.");
+}
+
+- (void)offlineTypeTapped {
+    UIViewController *presenter = gActiveSiriVC;
+    if (!presenter) return;
+    UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"Ask SiriAI" message:nil preferredStyle:UIAlertControllerStyleAlert];
+    [ac addTextFieldWithConfigurationHandler:^(UITextField *tf) {
+        tf.placeholder = @"Type your question...";
+    }];
+    [ac addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
+    [ac addAction:[UIAlertAction actionWithTitle:@"Ask" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+        NSString *txt = [ac.textFields.firstObject.text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        if (txt.length > 0) {
+            gLastHandledQuery = nil;
+            dispatchAIQuery(txt);
+        }
+    }]];
+    [presenter presentViewController:ac animated:YES completion:nil];
+}
+@end
+
 static void showSiriAIBottomBox(NSString *queryText, NSString *replyText) {
     dispatch_async(dispatch_get_main_queue(), ^{
+        loadPreferences();
         UIView *hostView = findFullScreenSiriWindow();
         if (!hostView) return;
         [[hostView viewWithTag:kSiriAIBoxTag] removeFromSuperview];
+        if (!gOfflineActionHelper) gOfflineActionHelper = [[SiriAIOfflineActionHelper alloc] init];
 
         UIVisualEffectView *box = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemMaterial]];
         box.tag = kSiriAIBoxTag;
@@ -281,7 +409,7 @@ static void showSiriAIBottomBox(NSString *queryText, NSString *replyText) {
 
         UIStackView *stack = [[UIStackView alloc] init];
         stack.axis = UILayoutConstraintAxisVertical;
-        stack.spacing = 6.0;
+        stack.spacing = 8.0;
         stack.translatesAutoresizingMaskIntoConstraints = NO;
 
         if (queryText.length > 0) {
@@ -313,9 +441,36 @@ static void showSiriAIBottomBox(NSString *queryText, NSString *replyText) {
         ]];
         NSLayoutConstraint *hc = [sv.heightAnchor constraintEqualToAnchor:r.heightAnchor];
         hc.priority = UILayoutPriorityDefaultHigh;
-        [NSLayoutConstraint activateConstraints:@[hc, [sv.heightAnchor constraintLessThanOrEqualToConstant:220.0]]];
-
+        [NSLayoutConstraint activateConstraints:@[hc, [sv.heightAnchor constraintLessThanOrEqualToConstant:200.0]]];
         [stack addArrangedSubview:sv];
+
+        BOOL showOfflineControls = (gUseLocalAI || [gProvider isEqualToString:@"local"] || [replyText containsString:@"SIRIAI_NO_INTERNET"] || gSiriRecording);
+        if (showOfflineControls) {
+            UIStackView *btnRow = [[UIStackView alloc] init];
+            btnRow.axis = UILayoutConstraintAxisHorizontal;
+            btnRow.spacing = 10.0;
+            btnRow.distribution = UIStackViewDistributionFillEqually;
+
+            UIButton *micBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+            [micBtn setTitle:(gSiriRecording ? @"Stop & Ask" : @"Offline Mic") forState:UIControlStateNormal];
+            micBtn.titleLabel.font = [UIFont boldSystemFontOfSize:14.0];
+            micBtn.backgroundColor = gSiriRecording ? [[UIColor systemRedColor] colorWithAlphaComponent:0.2] : [[UIColor systemIndigoColor] colorWithAlphaComponent:0.16];
+            micBtn.layer.cornerRadius = 10.0;
+            [micBtn addTarget:gOfflineActionHelper action:@selector(offlineMicTapped) forControlEvents:UIControlEventTouchUpInside];
+
+            UIButton *typeBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+            [typeBtn setTitle:@"Type" forState:UIControlStateNormal];
+            typeBtn.titleLabel.font = [UIFont boldSystemFontOfSize:14.0];
+            typeBtn.backgroundColor = [[UIColor systemBlueColor] colorWithAlphaComponent:0.16];
+            typeBtn.layer.cornerRadius = 10.0;
+            [typeBtn addTarget:gOfflineActionHelper action:@selector(offlineTypeTapped) forControlEvents:UIControlEventTouchUpInside];
+
+            [btnRow addArrangedSubview:micBtn];
+            [btnRow addArrangedSubview:typeBtn];
+            [btnRow.heightAnchor constraintEqualToConstant:34.0].active = YES;
+            [stack addArrangedSubview:btnRow];
+        }
+
         [box.contentView addSubview:stack];
         [NSLayoutConstraint activateConstraints:@[
             [stack.topAnchor constraintEqualToAnchor:box.contentView.topAnchor constant:14.0],
@@ -333,7 +488,7 @@ static void showSiriAIBottomBox(NSString *queryText, NSString *replyText) {
             [box.widthAnchor constraintEqualToConstant:targetWidth],
             [box.bottomAnchor constraintEqualToAnchor:hostView.safeAreaLayoutGuide.bottomAnchor constant:-96.0]
         ]];
-        [UIView animateWithDuration:0.2 animations:^{ box.alpha = 1.0; }];
+        [UIView animateWithDuration:0.18 animations:^{ box.alpha = 1.0; }];
     });
 }
 
@@ -499,9 +654,19 @@ static NSString *extractTextFromSpeechPhrases(NSArray *phrases) {
 
 %group SiriAIHooks
 %hook AFUISiriCompactViewController
-- (void)viewDidAppear:(BOOL)animated { %orig; gActiveSiriVC = self; }
+- (void)viewDidAppear:(BOOL)animated {
+    %orig;
+    gActiveSiriVC = self;
+    loadPreferences();
+    if (gEnabled && gAlwaysUseGemini && !gUseClassicSiri && (gUseLocalAI || [gProvider isEqualToString:@"local"])) {
+        showSiriAIBottomBox(@"Local AI (Offline)", @"Speak normally if online, or tap Offline Mic / Type below.");
+    }
+}
 - (void)viewWillDisappear:(BOOL)animated {
-    %orig; gActiveQueryId++; removeSiriAIBottomBox();
+    %orig;
+    gActiveQueryId++;
+    if (gSiriRecording) { gSiriRecording = NO; [gSiriRecorder stop]; gSiriRecorder = nil; }
+    removeSiriAIBottomBox();
     if (gSynthesizer && gSynthesizer.isSpeaking) [gSynthesizer stopSpeakingAtBoundary:AVSpeechBoundaryImmediate];
     releaseAudioSession();
 }
@@ -511,9 +676,19 @@ static NSString *extractTextFromSpeechPhrases(NSArray *phrases) {
 %end
 
 %hook AFUISiriViewController
-- (void)viewDidAppear:(BOOL)animated { %orig; gActiveSiriVC = self; }
+- (void)viewDidAppear:(BOOL)animated {
+    %orig;
+    gActiveSiriVC = self;
+    loadPreferences();
+    if (gEnabled && gAlwaysUseGemini && !gUseClassicSiri && (gUseLocalAI || [gProvider isEqualToString:@"local"])) {
+        showSiriAIBottomBox(@"Local AI (Offline)", @"Speak normally if online, or tap Offline Mic / Type below.");
+    }
+}
 - (void)viewWillDisappear:(BOOL)animated {
-    %orig; gActiveQueryId++; removeSiriAIBottomBox();
+    %orig;
+    gActiveQueryId++;
+    if (gSiriRecording) { gSiriRecording = NO; [gSiriRecorder stop]; gSiriRecorder = nil; }
+    removeSiriAIBottomBox();
     if (gSynthesizer && gSynthesizer.isSpeaking) [gSynthesizer stopSpeakingAtBoundary:AVSpeechBoundaryImmediate];
     releaseAudioSession();
 }

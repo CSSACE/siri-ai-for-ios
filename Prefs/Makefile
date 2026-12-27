@@ -6,7 +6,7 @@ include $(THEOS)/makefiles/common.mk
 BUNDLE_NAME = SiriAIPrefs
 
 $(BUNDLE_NAME)_FILES = SiriAIRootListController.m
-$(BUNDLE_NAME)_FRAMEWORKS = UIKit
+$(BUNDLE_NAME)_FRAMEWORKS = UIKit AVFoundation
 $(BUNDLE_NAME)_LDFLAGS = -Wl,-undefined,dynamic_lookup
 $(BUNDLE_NAME)_INSTALL_PATH = /Library/PreferenceBundles
 $(BUNDLE_NAME)_CFLAGS = -fobjc-arc

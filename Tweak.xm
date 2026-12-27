@@ -265,9 +265,7 @@ static NSString *siriAIRunAndCapture(const char *path, const char *const argv[],
 static UIView *findFullScreenSiriWindow(void) {
     if (gActiveSiriVC && gActiveSiriVC.view.window) {
         UIWindow *w = gActiveSiriVC.view.window;
-        if (w.bounds.size.width >= 300.0 && w.bounds.size.height >= 400.0) {
-            return w;
-        }
+        if (w.bounds.size.width >= 300.0 && w.bounds.size.height >= 400.0) return w;
     }
     UIWindow *best = nil;
     for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {

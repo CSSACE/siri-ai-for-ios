@@ -1,4 +1,4 @@
-name: Build Rootful DEB & Publish
+name: Build Rootful & Rootless DEBs & Publish
 
 on:
   push:
@@ -100,10 +100,17 @@ jobs:
           make clean
           make package FINALPACKAGE=1
 
-      - name: Upload DEB Artifact
+      - name: Build Rootless DEB (iphoneos-arm64)
+        run: |
+          export THEOS="$HOME/theos"
+          make clean
+          make package FINALPACKAGE=1 THEOS_PACKAGE_SCHEME=rootless
+          ls -la packages/
+
+      - name: Upload DEB Artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: com.terenceethan33.siriai-rootful-deb
+          name: com.terenceethan33.siriai-debs
           path: packages/*.deb
 
   publish-to-apt:
@@ -118,10 +125,10 @@ jobs:
         with:
           ref: main
 
-      - name: Download DEB Artifact
+      - name: Download DEB Artifacts
         uses: actions/download-artifact@v4
         with:
-          name: com.terenceethan33.siriai-rootful-deb
+          name: com.terenceethan33.siriai-debs
           path: built-debs
 
       - name: Auto-Update Depiction Changelog & Publish to Ethan's Repo
@@ -201,7 +208,7 @@ jobs:
           git config user.email "terenceethan33@gmail.com"
           git add debs/ depictions/
           if ! git diff --cached --quiet; then
-            git commit -m "Publish SiriAI ${RELEASE_TAG} DEB and depiction"
+            git commit -m "Publish SiriAI ${RELEASE_TAG} DEBs and depiction"
             git push "https://x-access-token:${{ secrets.REPO_PUSH_TOKEN }}@github.com/terenceethan33/terenceethan33.github.io.git" main
           else
             echo "No changes to push."

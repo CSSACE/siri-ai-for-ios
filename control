@@ -7,5 +7,5 @@ Maintainer: terenceethan33
 Author: terenceethan33
 Section: Tweaks
 Depends: mobilesubstrate | ellekit, preferenceloader, firmware (>= 15.0)
-Icon: https://raw.githubusercontent.com/terenceethan33/siri-ai-for-rootful-ios/main/Prefs/Resources/icon.png
-SileoDepiction: https://raw.githubusercontent.com/terenceethan33/siri-ai-for-rootful-ios/main/depictions/siriai.json
+Icon: https://raw.githubusercontent.com/terenceethan33/siri-ai-for-ios/main/Prefs/Resources/icon.png
+SileoDepiction: https://raw.githubusercontent.com/terenceethan33/siri-ai-for-ios/main/depictions/siriai.json

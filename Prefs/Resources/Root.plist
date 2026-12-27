@@ -150,7 +150,7 @@
 			<key>label</key>
 			<string>Gemini</string>
 			<key>footerText</key>
-			<string>Gemini models below 3.0 are blocked (Off falls back to Low on Gemini 4).</string>
+			<string>Gemini models below 3.0 are blocked (Off falls back to Low on Gemini 4). Times out after 60s.</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -296,9 +296,9 @@
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>label</key>
-			<string>Local AI (beta)</string>
+			<string>Local AI &amp; Offline Voice (beta)</string>
 			<key>footerText</key>
-			<string>Download a .gguf model first, then tap Start Local Server and wait 5–10s on A10. Use http:// (not https://).</string>
+			<string>Pick a model, tap Download Selected Local Model, then tap Start Local Server (wait 5–10s on A10). Whisper Tiny.en powers the offline Mic button in Orb + Chat.</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -343,16 +343,38 @@
 			<string>Local Model (.gguf)</string>
 			<key>validTitles</key>
 			<array>
-				<string>Qwen 2.5 0.5B (Fastest, 491 MB)</string>
+				<string>SmolLM2 360M (Fastest, 386 MB)</string>
+				<string>Qwen 2.5 0.5B (Fast, 491 MB)</string>
+				<string>TinyLlama 1.1B (669 MB)</string>
 				<string>Gemma 3 1B (806 MB)</string>
+				<string>Llama 3.2 1B (808 MB)</string>
 			</array>
 			<key>validValues</key>
 			<array>
+				<string>smollm2-360m-instruct-q8_0.gguf</string>
 				<string>qwen2.5-0.5b-instruct-q4_k_m.gguf</string>
+				<string>tinyllama-1.1b-chat-v1.0.Q4_K_M.gguf</string>
 				<string>gemma-3-1b-it-Q4_K_M.gguf</string>
+				<string>Llama-3.2-1B-Instruct-Q4_K_M.gguf</string>
 			</array>
 			<key>PostNotification</key>
 			<string>com.terenceethan33.siriai/prefsChanged</string>
+		</dict>
+		<dict>
+			<key>action</key>
+			<string>downloadSelectedLocalModel</string>
+			<key>cell</key>
+			<string>PSButtonCell</string>
+			<key>label</key>
+			<string>Download Selected Local Model</string>
+		</dict>
+		<dict>
+			<key>action</key>
+			<string>downloadWhisperModel</string>
+			<key>cell</key>
+			<string>PSButtonCell</string>
+			<key>label</key>
+			<string>Download Whisper Tiny.en (32 MB)</string>
 		</dict>
 		<dict>
 			<key>action</key>
@@ -369,22 +391,6 @@
 			<string>PSButtonCell</string>
 			<key>label</key>
 			<string>Stop Local Server</string>
-		</dict>
-		<dict>
-			<key>action</key>
-			<string>downloadQwenModel</string>
-			<key>cell</key>
-			<string>PSButtonCell</string>
-			<key>label</key>
-			<string>Download Qwen 2.5 0.5B (491 MB)</string>
-		</dict>
-		<dict>
-			<key>action</key>
-			<string>downloadGemmaModel</string>
-			<key>cell</key>
-			<string>PSButtonCell</string>
-			<key>label</key>
-			<string>Download Gemma 3 1B (806 MB)</string>
 		</dict>
 		<dict>
 			<key>cell</key>

@@ -131,21 +131,18 @@ jobs:
           name: com.terenceethan33.siriai-debs
           path: built-debs
 
-      - name: Auto-Update Depiction Changelog & Publish to Ethan's Repo
+      - name: Update Depiction Version & Publish to Ethan's Repo
         env:
           RELEASE_TAG: ${{ github.event.release.tag_name }}
-          RELEASE_BODY: ${{ github.event.release.body }}
         run: |
           python3 - << 'EOF'
           import json, os
 
           dep_path = "depictions/siriai.json"
           tag = os.environ.get("RELEASE_TAG", "").strip()
-          body = (os.environ.get("RELEASE_BODY", "") or "").strip() or "- Release published."
           version_text = tag[1:] if tag.lower().startswith("v") else tag
 
           if not os.path.exists(dep_path):
-              print("depictions/siriai.json not found in siri-ai-for-rootful-ios; skipping auto-changelog.")
               raise SystemExit(0)
 
           with open(dep_path, "r", encoding="utf-8") as f:
@@ -154,36 +151,12 @@ jobs:
           for tab in data.get("tabs", []):
               if tab.get("tabname") == "Details":
                   for view in tab.get("views", []):
-                      if view.get("class") == "DepictionTableTextView" and view.get("title") == "Version":
+                      if view.get("class") == "DepictionTableTextView" and view.get("title") == "Version" and version_text:
                           view["text"] = version_text
-
-              if tab.get("tabname") == "Changelog":
-                  views = tab.get("views", [])
-                  already_exists = any(
-                      v.get("class") == "DepictionSubheaderView" and v.get("title") in (tag, version_text)
-                      for v in views
-                  )
-                  if not already_exists and tag:
-                      new_entries = [
-                          {
-                              "class": "DepictionSubheaderView",
-                              "useMargins": True,
-                              "title": tag
-                          },
-                          {
-                              "class": "DepictionMarkdownView",
-                              "markdown": body
-                          },
-                          {
-                              "class": "DepictionSeparatorView"
-                          }
-                      ]
-                      tab["views"] = new_entries + views
 
           with open(dep_path, "w", encoding="utf-8") as f:
               json.dump(data, f, indent=2, ensure_ascii=False)
               f.write("\n")
-          print(f"Updated depictions/siriai.json with {tag}")
           EOF
 
           git config user.name "terenceethan33"
@@ -191,7 +164,7 @@ jobs:
           if [ -f depictions/siriai.json ]; then
             git add depictions/siriai.json
             if ! git diff --cached --quiet; then
-              git commit -m "Auto-update Sileo changelog for ${RELEASE_TAG}"
+              git commit -m "Update Sileo version for ${RELEASE_TAG}"
               git push origin main
             fi
           fi

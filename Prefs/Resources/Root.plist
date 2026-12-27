@@ -296,9 +296,9 @@
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>label</key>
-			<string>Local AI &amp; Offline Voice (beta)</string>
+			<string>Local AI &amp; Offline Siri (beta)</string>
 			<key>footerText</key>
-			<string>Pick a model, tap Download Selected Local Model, then tap Start Local Server (wait 5–10s on A10). Whisper Tiny.en powers the offline Mic button in Orb + Chat.</string>
+			<string>Download a .gguf model + Offline Voice (Whisper 32 MB) so Siri itself works offline. Tap Start Local Server and wait 5–10s on A10.</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -374,7 +374,7 @@
 			<key>cell</key>
 			<string>PSButtonCell</string>
 			<key>label</key>
-			<string>Download Whisper Tiny.en (32 MB)</string>
+			<string>Download Offline Voice for Siri (32 MB)</string>
 		</dict>
 		<dict>
 			<key>action</key>

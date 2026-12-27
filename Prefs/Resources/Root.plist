@@ -150,7 +150,7 @@
 			<key>label</key>
 			<string>Gemini</string>
 			<key>footerText</key>
-			<string>Gemini models below 3.0 are blocked (Off falls back to Low on Gemini 4). Times out after 60s.</string>
+			<string>Recommended free-tier models: Gemini 3.5 Flash Lite or Gemini Helium. Times out after 60s.</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -181,29 +181,27 @@
 			<string>Gemini Model Library</string>
 			<key>validTitles</key>
 			<array>
-				<string>Gemini 4 Carbon</string>
-				<string>Gemini 4 Neon</string>
+				<string>Gemini 4 Carbon (Paid)</string>
+				<string>Gemini 4 Neon (Paid)</string>
 				<string>Gemini 4 Hydrogen</string>
+				<string>Gemini Helium</string>
 				<string>Gemini 3.8 Flash</string>
-				<string>Gemini 3.7 Flash</string>
 				<string>Gemini 3.6 Flash</string>
-				<string>Gemini 3.5 Flash</string>
 				<string>Gemini 3.5 Flash Lite</string>
-				<string>Gemini 3.1 Pro (Preview)</string>
 				<string>Gemini 3.1 Flash Lite</string>
+				<string>Gemini 3.1 Pro (Preview)</string>
 			</array>
 			<key>validValues</key>
 			<array>
 				<string>gemini-4-carbon</string>
 				<string>gemini-4-neon</string>
 				<string>gemini-4-hydrogen</string>
+				<string>gemini-helium</string>
 				<string>gemini-3.8-flash</string>
-				<string>gemini-3.7-flash</string>
 				<string>gemini-3.6-flash</string>
-				<string>gemini-3.5-flash</string>
 				<string>gemini-3.5-flash-lite</string>
+				<string>gemini-3.1-flash-lite</string>
 				<string>gemini-3.1-pro-preview</string>
-				<string>gemini-3.1-flash-lite-preview</string>
 			</array>
 			<key>PostNotification</key>
 			<string>com.terenceethan33.siriai/prefsChanged</string>

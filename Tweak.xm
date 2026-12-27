@@ -40,18 +40,10 @@
 @interface SiriSharedUICompactUserUtteranceView : UIView
 @end
 
+@interface SiriSharedUICompactServerUtteranceView : UIView
+@end
+
 @interface SiriUIContentPlatterView : UIView
-@end
-
-@interface SiriAIOverlayWindow : UIWindow
-@end
-
-@implementation SiriAIOverlayWindow
-- (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
-    UIView *hit = [super hitTest:point withEvent:event];
-    if (hit == self || hit == self.rootViewController.view) return nil;
-    return hit;
-}
 @end
 
 static BOOL gEnabled = YES;
@@ -76,14 +68,13 @@ static NSString *gLastHandledQuery = nil;
 static NSDate *gLastHandledDate = nil;
 static NSUInteger gActiveQueryId = 0;
 static __weak UIViewController *gActiveSiriVC = nil;
-static SiriAIOverlayWindow *gOverlayWindow = nil;
 
 static NSString *formatStopCodeForError(NSError *error, BOOL isLocal) {
     if (!error) return isLocal ? @"SIRIAI_SERVER_ERROR_LOCAL_AI" : @"SIRIAI_SERVER_ERROR";
     if ([error.domain isEqualToString:NSURLErrorDomain]) {
         switch (error.code) {
             case NSURLErrorTimedOut:
-                return isLocal ? @"SIRIAI_LOCAL_TIMEOUT" : @"SIRIAI_SERVER_ERROR";
+                return isLocal ? @"SIRIAI_LOCAL_TIMEOUT" : @"SIRIAI_TIMEOUT";
             case NSURLErrorBadURL:
             case NSURLErrorUnsupportedURL:
                 return isLocal ? @"SIRIAI_LOCAL_BAD_URL" : @"SIRIAI_BAD_MODEL";
@@ -238,66 +229,61 @@ static void speakTextIfEnabled(NSString *text) {
     });
 }
 
-static UIWindowScene *activeForegroundScene(void) {
-    UIWindowScene *fallback = nil;
+static UIView *findFullScreenSiriWindow(void) {
+    if (gActiveSiriVC && gActiveSiriVC.view.window) {
+        UIWindow *w = gActiveSiriVC.view.window;
+        if (w.bounds.size.width >= 300.0 && w.bounds.size.height >= 400.0) {
+            return w;
+        }
+    }
+    UIWindow *best = nil;
     for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
         if ([scene isKindOfClass:[UIWindowScene class]]) {
-            UIWindowScene *ws = (UIWindowScene *)scene;
-            if (ws.activationState == UISceneActivationStateForegroundActive) return ws;
-            if (!fallback) fallback = ws;
+            for (UIWindow *w in ((UIWindowScene *)scene).windows) {
+                NSString *cls = NSStringFromClass([w class]);
+                if ([cls containsString:@"StatusBar"] || [cls containsString:@"Keyboard"]) continue;
+                if (!w.hidden && w.alpha > 0.0 && w.bounds.size.width >= 300.0 && w.bounds.size.height >= 400.0) {
+                    if (!best || w.windowLevel >= best.windowLevel) best = w;
+                }
+            }
         }
     }
-    return fallback;
-}
-
-static UIView *findHostViewForSiriBox(void) {
-    if (gActiveSiriVC && gActiveSiriVC.view.window) {
-        CGRect b = gActiveSiriVC.view.bounds;
-        if (b.size.width >= 250.0 && b.size.height >= 400.0) {
-            return gActiveSiriVC.view;
-        }
-    }
-    if (!gOverlayWindow) {
-        UIWindowScene *ws = activeForegroundScene();
-        gOverlayWindow = ws ? [[SiriAIOverlayWindow alloc] initWithWindowScene:ws]
-                            : [[SiriAIOverlayWindow alloc] initWithFrame:[UIScreen mainScreen].bounds];
-        gOverlayWindow.frame = [UIScreen mainScreen].bounds;
-        gOverlayWindow.windowLevel = UIWindowLevelAlert + 50;
-        gOverlayWindow.backgroundColor = [UIColor clearColor];
-        UIViewController *vc = [[UIViewController alloc] init];
-        vc.view.backgroundColor = [UIColor clearColor];
-        gOverlayWindow.rootViewController = vc;
-    }
-    gOverlayWindow.frame = [UIScreen mainScreen].bounds;
-    gOverlayWindow.hidden = NO;
-    return gOverlayWindow.rootViewController.view;
+    return best;
 }
 
 static void removeSiriAIBottomBox(void) {
     dispatch_async(dispatch_get_main_queue(), ^{
-        if (gActiveSiriVC && gActiveSiriVC.view) [[gActiveSiriVC.view viewWithTag:kSiriAIBoxTag] removeFromSuperview];
-        if (gOverlayWindow) {
-            [[gOverlayWindow.rootViewController.view viewWithTag:kSiriAIBoxTag] removeFromSuperview];
-            gOverlayWindow.hidden = YES;
+        if (gActiveSiriVC && gActiveSiriVC.view.window) {
+            [[gActiveSiriVC.view.window viewWithTag:kSiriAIBoxTag] removeFromSuperview];
+        }
+        for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
+            if ([scene isKindOfClass:[UIWindowScene class]]) {
+                for (UIWindow *w in ((UIWindowScene *)scene).windows) {
+                    [[w viewWithTag:kSiriAIBoxTag] removeFromSuperview];
+                }
+            }
         }
     });
 }
 
 static void showSiriAIBottomBox(NSString *queryText, NSString *replyText) {
     dispatch_async(dispatch_get_main_queue(), ^{
-        UIView *hostView = findHostViewForSiriBox();
+        UIView *hostView = findFullScreenSiriWindow();
         if (!hostView) return;
         [[hostView viewWithTag:kSiriAIBoxTag] removeFromSuperview];
+
         UIVisualEffectView *box = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemMaterial]];
         box.tag = kSiriAIBoxTag;
         box.translatesAutoresizingMaskIntoConstraints = NO;
         box.layer.cornerRadius = 22.0;
         box.layer.masksToBounds = YES;
         box.alpha = 0.0;
+
         UIStackView *stack = [[UIStackView alloc] init];
         stack.axis = UILayoutConstraintAxisVertical;
         stack.spacing = 6.0;
         stack.translatesAutoresizingMaskIntoConstraints = NO;
+
         if (queryText.length > 0) {
             UILabel *q = [[UILabel alloc] init];
             q.text = queryText;
@@ -306,8 +292,10 @@ static void showSiriAIBottomBox(NSString *queryText, NSString *replyText) {
             q.numberOfLines = 2;
             [stack addArrangedSubview:q];
         }
+
         UIScrollView *sv = [[UIScrollView alloc] init];
         sv.translatesAutoresizingMaskIntoConstraints = NO;
+
         UILabel *r = [[UILabel alloc] init];
         r.translatesAutoresizingMaskIntoConstraints = NO;
         r.text = replyText;
@@ -315,6 +303,7 @@ static void showSiriAIBottomBox(NSString *queryText, NSString *replyText) {
         r.textColor = [UIColor labelColor];
         r.numberOfLines = 0;
         [sv addSubview:r];
+
         [NSLayoutConstraint activateConstraints:@[
             [r.topAnchor constraintEqualToAnchor:sv.contentLayoutGuide.topAnchor],
             [r.bottomAnchor constraintEqualToAnchor:sv.contentLayoutGuide.bottomAnchor],
@@ -325,6 +314,7 @@ static void showSiriAIBottomBox(NSString *queryText, NSString *replyText) {
         NSLayoutConstraint *hc = [sv.heightAnchor constraintEqualToAnchor:r.heightAnchor];
         hc.priority = UILayoutPriorityDefaultHigh;
         [NSLayoutConstraint activateConstraints:@[hc, [sv.heightAnchor constraintLessThanOrEqualToConstant:220.0]]];
+
         [stack addArrangedSubview:sv];
         [box.contentView addSubview:stack];
         [NSLayoutConstraint activateConstraints:@[
@@ -333,14 +323,17 @@ static void showSiriAIBottomBox(NSString *queryText, NSString *replyText) {
             [stack.leadingAnchor constraintEqualToAnchor:box.contentView.leadingAnchor constant:16.0],
             [stack.trailingAnchor constraintEqualToAnchor:box.contentView.trailingAnchor constant:-16.0]
         ]];
+
         [hostView addSubview:box];
         [hostView bringSubviewToFront:box];
+
+        CGFloat targetWidth = MIN(hostView.bounds.size.width - 32.0, 500.0);
         [NSLayoutConstraint activateConstraints:@[
-            [box.leadingAnchor constraintEqualToAnchor:hostView.leadingAnchor constant:16.0],
-            [box.trailingAnchor constraintEqualToAnchor:hostView.trailingAnchor constant:-16.0],
+            [box.centerXAnchor constraintEqualToAnchor:hostView.centerXAnchor],
+            [box.widthAnchor constraintEqualToConstant:targetWidth],
             [box.bottomAnchor constraintEqualToAnchor:hostView.safeAreaLayoutGuide.bottomAnchor constant:-96.0]
         ]];
-        [UIView animateWithDuration:0.22 animations:^{ box.alpha = 1.0; }];
+        [UIView animateWithDuration:0.2 animations:^{ box.alpha = 1.0; }];
     });
 }
 
@@ -357,7 +350,7 @@ static void queryGeminiWithPrompt(NSString *prompt, void (^completion)(NSString 
     if (!url) { if (completion) completion(@"SIRIAI_BAD_MODEL — Invalid Gemini model name in Settings.", nil); return; }
     NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:url];
     req.HTTPMethod = @"POST";
-    req.timeoutInterval = 90.0;
+    req.timeoutInterval = 60.0;
     req.allowsCellularAccess = gAllowCellularData;
     [req setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
     [req setValue:gAPIKey forHTTPHeaderField:@"x-goog-api-key"];
@@ -395,7 +388,7 @@ static void queryOpenAICompatible(NSURL *url, NSString *apiKey, NSString *model,
     if (!url) { if (completion) completion([NSString stringWithFormat:@"%@ — Invalid %@ server URL.", isLocal ? @"SIRIAI_LOCAL_BAD_URL" : @"SIRIAI_BAD_MODEL", label], nil); return; }
     NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:url];
     req.HTTPMethod = @"POST";
-    req.timeoutInterval = isLocal ? 120.0 : 90.0;
+    req.timeoutInterval = isLocal ? 120.0 : 60.0;
     req.allowsCellularAccess = isLocal ? YES : gAllowCellularData;
     [req setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
     if (apiKey.length > 0) [req setValue:[NSString stringWithFormat:@"Bearer %@", apiKey] forHTTPHeaderField:@"Authorization"];
@@ -443,18 +436,13 @@ static void queryAIWithPrompt(NSString *prompt, void (^completion)(NSString * _N
     queryGeminiWithPrompt(prompt, completion);
 }
 
-static BOOL isSiriUIProcess(void) {
-    NSString *bid = [[NSBundle mainBundle] bundleIdentifier] ?: @"";
-    if ([bid isEqualToString:@"com.apple.SiriViewService"] || [bid isEqualToString:@"com.apple.Siri"] || [bid isEqualToString:@"com.apple.siri"]) return YES;
-    return (gActiveSiriVC != nil);
-}
-
 static BOOL shouldHandleQuery(NSString *query) {
     loadPreferences();
     if (!gEnabled || !gAlwaysUseGemini || gUseClassicSiri || !query || query.length == 0) return NO;
-    if (!isSiriUIProcess()) return NO;
-    if (gLastHandledQuery && [gLastHandledQuery isEqualToString:query] && gLastHandledDate && [[NSDate date] timeIntervalSinceDate:gLastHandledDate] < 3.0) return NO;
-    gLastHandledQuery = [query copy];
+    NSString *trimmed = [query stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if (trimmed.length == 0 || [trimmed isEqualToString:@"..."] || [trimmed isEqualToString:@"…"]) return NO;
+    if (gLastHandledQuery && [gLastHandledQuery isEqualToString:trimmed] && gLastHandledDate && [[NSDate date] timeIntervalSinceDate:gLastHandledDate] < 3.0) return NO;
+    gLastHandledQuery = [trimmed copy];
     gLastHandledDate = [NSDate date];
     return YES;
 }
@@ -469,6 +457,19 @@ static void dispatchAIQuery(NSString *query) {
         speakTextIfEnabled(reply);
         showSiriAIBottomBox(query, reply);
     });
+}
+
+static NSString *extractLabelTextFromView(UIView *view) {
+    if (!view) return nil;
+    if ([view isKindOfClass:[UILabel class]]) {
+        NSString *t = [((UILabel *)view).text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        if (t.length > 0 && ![t isEqualToString:@"..."] && ![t isEqualToString:@"…"]) return t;
+    }
+    for (UIView *sub in view.subviews) {
+        NSString *found = extractLabelTextFromView(sub);
+        if (found.length > 0) return found;
+    }
+    return nil;
 }
 
 static NSString *extractTextFromSpeechPhrases(NSArray *phrases) {
@@ -565,13 +566,37 @@ static NSString *extractTextFromSpeechPhrases(NSArray *phrases) {
 }
 %end
 
+%hook SiriSharedUICompactUserUtteranceView
+- (void)layoutSubviews {
+    %orig;
+    if (gEnabled && gAlwaysUseGemini && !gUseClassicSiri) {
+        NSString *t = extractLabelTextFromView(self);
+        if (t.length > 0) dispatchAIQuery(t);
+        self.hidden = YES;
+    }
+}
+- (void)setSpeechRecognitionHypothesis:(id)hypothesis {
+    %orig;
+    if (gEnabled && gAlwaysUseGemini && !gUseClassicSiri && hypothesis) {
+        if ([hypothesis respondsToSelector:@selector(userUtterance)]) {
+            id uu = [hypothesis valueForKey:@"userUtterance"];
+            if ([uu respondsToSelector:@selector(bestTextInterpretation)]) {
+                NSString *t = [uu valueForKey:@"bestTextInterpretation"];
+                if ([t isKindOfClass:[NSString class]] && t.length > 0) dispatchAIQuery(t);
+            }
+        }
+    }
+}
+%end
+
+%hook SiriSharedUICompactServerUtteranceView
+- (void)layoutSubviews { %orig; if (gEnabled && gAlwaysUseGemini && !gUseClassicSiri) self.hidden = YES; }
+%end
+
 %hook SiriSharedUICompactConversationView
 - (void)layoutSubviews { %orig; if (gEnabled && gAlwaysUseGemini && !gUseClassicSiri) self.hidden = YES; }
 %end
 %hook SiriSharedUICompactAdditionalContentView
-- (void)layoutSubviews { %orig; if (gEnabled && gAlwaysUseGemini && !gUseClassicSiri) self.hidden = YES; }
-%end
-%hook SiriSharedUICompactUserUtteranceView
 - (void)layoutSubviews { %orig; if (gEnabled && gAlwaysUseGemini && !gUseClassicSiri) self.hidden = YES; }
 %end
 %hook SiriUIContentPlatterView

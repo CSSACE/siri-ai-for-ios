@@ -1,6 +1,7 @@
 #import "SiriAIRootListController.h"
 #import <UIKit/UIKit.h>
 #import <Foundation/Foundation.h>
+#import <AVFoundation/AVFoundation.h>
 #import <rootless.h>
 #import <spawn.h>
 #import <sys/wait.h>
@@ -15,14 +16,17 @@ extern char **environ;
 #define kModelsDir @"/var/mobile/Library/Application Support/SiriAI/models"
 #define kLlamaPath ROOT_PATH_NS(@"/usr/bin/siriai-llama-server")
 #define kWhisperPath ROOT_PATH_NS(@"/usr/bin/siriai-whisper-cli")
+#define kWhisperModelName @"ggml-tiny.en-q5_1.bin"
 #define kLlamaLogPath "/tmp/siriai-llama.log"
+#define kWhisperOutPath "/tmp/siriai-whisper.txt"
+#define kMicWavPath @"/tmp/siriai-mic.wav"
 
 static NSString *siriAIStopCodeForError(NSError *error, BOOL isLocal) {
     if (!error) return isLocal ? @"SIRIAI_SERVER_ERROR_LOCAL_AI" : @"SIRIAI_SERVER_ERROR";
     if ([error.domain isEqualToString:NSURLErrorDomain]) {
         switch (error.code) {
             case NSURLErrorTimedOut:
-                return isLocal ? @"SIRIAI_LOCAL_TIMEOUT" : @"SIRIAI_SERVER_ERROR";
+                return isLocal ? @"SIRIAI_LOCAL_TIMEOUT" : @"SIRIAI_TIMEOUT";
             case NSURLErrorBadURL:
             case NSURLErrorUnsupportedURL:
                 return isLocal ? @"SIRIAI_LOCAL_BAD_URL" : @"SIRIAI_BAD_MODEL";
@@ -71,6 +75,24 @@ static void siriAIRunCmd(const char *path, char *const argv[]) {
         int status = 0;
         waitpid(pid, &status, 0);
     }
+}
+
+static NSString *siriAIRunAndCapture(const char *path, char *const argv[], const char *outPath) {
+    posix_spawn_file_actions_t actions;
+    posix_spawn_file_actions_init(&actions);
+    posix_spawn_file_actions_addopen(&actions, STDIN_FILENO, "/dev/null", O_RDONLY, 0);
+    posix_spawn_file_actions_addopen(&actions, STDOUT_FILENO, outPath, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    posix_spawn_file_actions_addopen(&actions, STDERR_FILENO, "/dev/null", O_WRONLY, 0);
+
+    pid_t pid = 0;
+    int rc = posix_spawn(&pid, path, &actions, NULL, argv, environ);
+    posix_spawn_file_actions_destroy(&actions);
+    if (rc == 0 && pid > 0) {
+        int status = 0;
+        waitpid(pid, &status, 0);
+    }
+    NSString *raw = [NSString stringWithContentsOfFile:[NSString stringWithUTF8String:outPath] encoding:NSUTF8StringEncoding error:nil];
+    return raw ? [raw stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] : @"";
 }
 
 static BOOL siriAISpawnDetached(const char *path, char *const argv[]) {
@@ -213,7 +235,10 @@ static NSString *siriAIFormatBytes(unsigned long long bytes) {
 @property (nonatomic, strong) UILabel *replyLabel;
 @property (nonatomic, strong) UITextField *inputField;
 @property (nonatomic, strong) UIView *orbView;
+@property (nonatomic, strong) UIButton *micButton;
 @property (nonatomic, strong) UIButton *sendButton;
+@property (nonatomic, strong) AVAudioRecorder *recorder;
+@property (nonatomic, assign) BOOL isRecording;
 @end
 
 @implementation SiriAIChatViewController
@@ -253,6 +278,13 @@ static NSString *siriAIFormatBytes(unsigned long long bytes) {
     self.replyLabel.text = @"Ask SiriAI anything...";
     [scroll addSubview:self.replyLabel];
 
+    self.micButton = [UIButton buttonWithType:UIButtonTypeSystem];
+    self.micButton.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.micButton setTitle:@"Mic" forState:UIControlStateNormal];
+    self.micButton.titleLabel.font = [UIFont boldSystemFontOfSize:15.0];
+    [self.micButton addTarget:self action:@selector(micTapped) forControlEvents:UIControlEventTouchUpInside];
+    [self.view addSubview:self.micButton];
+
     self.inputField = [[UITextField alloc] initWithFrame:CGRectZero];
     self.inputField.translatesAutoresizingMaskIntoConstraints = NO;
     self.inputField.placeholder = @"Message SiriAI...";
@@ -282,14 +314,99 @@ static NSString *siriAIFormatBytes(unsigned long long bytes) {
         [self.replyLabel.leadingAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.leadingAnchor constant:14.0],
         [self.replyLabel.trailingAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.trailingAnchor constant:-14.0],
         [self.replyLabel.widthAnchor constraintEqualToAnchor:scroll.frameLayoutGuide.widthAnchor constant:-28.0],
-        [self.inputField.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor constant:16.0],
+        [self.micButton.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor constant:12.0],
+        [self.micButton.centerYAnchor constraintEqualToAnchor:self.inputField.centerYAnchor],
+        [self.micButton.widthAnchor constraintEqualToConstant:44.0],
+        [self.inputField.leadingAnchor constraintEqualToAnchor:self.micButton.trailingAnchor constant:6.0],
         [self.inputField.bottomAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.bottomAnchor constant:-16.0],
         [self.inputField.heightAnchor constraintEqualToConstant:40.0],
-        [self.sendButton.leadingAnchor constraintEqualToAnchor:self.inputField.trailingAnchor constant:10.0],
-        [self.sendButton.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor constant:-16.0],
+        [self.sendButton.leadingAnchor constraintEqualToAnchor:self.inputField.trailingAnchor constant:8.0],
+        [self.sendButton.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor constant:-14.0],
         [self.sendButton.centerYAnchor constraintEqualToAnchor:self.inputField.centerYAnchor],
-        [self.sendButton.widthAnchor constraintEqualToConstant:52.0]
+        [self.sendButton.widthAnchor constraintEqualToConstant:48.0]
     ]];
+}
+
+- (void)micTapped {
+    if (self.isRecording) {
+        self.isRecording = NO;
+        [self.recorder stop];
+        self.recorder = nil;
+        [self.micButton setTitle:@"Mic" forState:UIControlStateNormal];
+        self.orbView.backgroundColor = [UIColor systemIndigoColor];
+        [self transcribeAndSendAudio];
+        return;
+    }
+
+    NSString *whisperModel = [kModelsDir stringByAppendingPathComponent:kWhisperModelName];
+    NSFileManager *fm = [NSFileManager defaultManager];
+    if (![fm isExecutableFileAtPath:kWhisperPath] || ![fm fileExistsAtPath:whisperModel]) {
+        self.replyLabel.text = @"Whisper offline voice isn't ready yet — tap Download Whisper Tiny.en (32 MB) in Settings → SiriAI, or use the iOS keyboard Mic key.";
+        [self.inputField becomeFirstResponder];
+        return;
+    }
+
+    if (![[NSBundle mainBundle] objectForInfoDictionaryKey:@"NSMicrophoneUsageDescription"]) {
+        self.replyLabel.text = @"Settings blocks direct mic capture. Tap the Microphone icon on your iOS keyboard to dictate, or ask Hey Siri directly!";
+        [self.inputField becomeFirstResponder];
+        return;
+    }
+
+    [[AVAudioSession sharedInstance] requestRecordPermission:^(BOOL granted) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (!granted) {
+                self.replyLabel.text = @"Microphone permission denied. Tap the Microphone key on your iOS keyboard to dictate.";
+                return;
+            }
+            AVAudioSession *session = [AVAudioSession sharedInstance];
+            [session setCategory:AVAudioSessionCategoryPlayAndRecord error:nil];
+            [session setActive:YES error:nil];
+
+            NSDictionary *settings = @{
+                AVFormatIDKey: @(kAudioFormatLinearPCM),
+                AVSampleRateKey: @16000.0,
+                AVNumberOfChannelsKey: @1,
+                AVLinearPCMBitDepthKey: @16,
+                AVLinearPCMIsBigEndianKey: @NO,
+                AVLinearPCMIsFloatKey: @NO
+            };
+            NSURL *wavURL = [NSURL fileURLWithPath:kMicWavPath];
+            NSError *recErr = nil;
+            self.recorder = [[AVAudioRecorder alloc] initWithURL:wavURL settings:settings error:&recErr];
+            if (recErr || ![self.recorder record]) {
+                self.replyLabel.text = @"Could not start microphone recording. Use the keyboard Mic key.";
+                return;
+            }
+            self.isRecording = YES;
+            [self.micButton setTitle:@"Stop" forState:UIControlStateNormal];
+            self.orbView.backgroundColor = [UIColor systemRedColor];
+            self.replyLabel.text = @"Listening (whisper.cpp)... Tap Stop when done.";
+        });
+    }];
+}
+
+- (void)transcribeAndSendAudio {
+    self.replyLabel.text = @"Transcribing with whisper.cpp...";
+    NSString *whisperModel = [kModelsDir stringByAppendingPathComponent:kWhisperModelName];
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        char *args[] = {
+            "siriai-whisper-cli",
+            "-m", (char *)[whisperModel fileSystemRepresentation],
+            "-t", "2",
+            "-f", (char *)[kMicWavPath fileSystemRepresentation],
+            "-np", "-nt",
+            NULL
+        };
+        NSString *transcript = siriAIRunAndCapture([kWhisperPath fileSystemRepresentation], args, kWhisperOutPath);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (transcript.length == 0) {
+                self.replyLabel.text = @"Whisper heard nothing. Try speaking closer or type your question.";
+                return;
+            }
+            self.inputField.text = transcript;
+            [self sendTapped];
+        });
+    });
 }
 
 - (BOOL)textFieldShouldReturn:(UITextField *)textField {
@@ -339,7 +456,7 @@ static NSString *siriAIFormatBytes(unsigned long long bytes) {
         NSString *model = [prefs stringForKey:@"chatgptModel"] ?: @"gpt-4.1-mini";
         request = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:@"https://api.openai.com/v1/chat/completions"]];
         request.HTTPMethod = @"POST";
-        request.timeoutInterval = 90.0;
+        request.timeoutInterval = 60.0;
         request.allowsCellularAccess = allowCellular;
         [request setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
         [request setValue:[NSString stringWithFormat:@"Bearer %@", apiKey] forHTTPHeaderField:@"Authorization"];
@@ -363,7 +480,7 @@ static NSString *siriAIFormatBytes(unsigned long long bytes) {
         NSString *urlStr = [NSString stringWithFormat:@"https://generativelanguage.googleapis.com/v1beta/models/%@:generateContent", model];
         request = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:urlStr]];
         request.HTTPMethod = @"POST";
-        request.timeoutInterval = 90.0;
+        request.timeoutInterval = 60.0;
         request.allowsCellularAccess = allowCellular;
         [request setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
         [request setValue:apiKey forHTTPHeaderField:@"x-goog-api-key"];
@@ -426,6 +543,7 @@ static NSString *siriAIFormatBytes(unsigned long long bytes) {
 @property (nonatomic, strong) UIAlertController *downloadAlert;
 @property (nonatomic, strong) NSURLSessionDownloadTask *downloadTask;
 @property (nonatomic, copy) NSString *downloadFilename;
+@property (nonatomic, assign) BOOL downloadingWhisper;
 @end
 
 @implementation SiriAIRootListController
@@ -451,10 +569,10 @@ static NSString *siriAIFormatBytes(unsigned long long bytes) {
     vc.pageTitle = @"Tips & Features";
     vc.bodyText =
         @"FEATURES & HOW TO ENABLE\n\n"
-        @"• Gemini (Default)\n  Pick Gemini under AI Provider, paste your API key, pick any Gemini 3.x or 4.x model, and tap Apply & Respring.\n\n"
+        @"• Gemini (Default)\n  Pick Gemini under AI Provider, paste your API key, pick any Gemini 3.x or 4.x model, and tap Apply & Respring. Times out after 60s.\n\n"
         @"• ChatGPT (Paid) (beta)\n  Pick ChatGPT (beta), paste your paid OpenAI API key (sk-...), pick a model, and tap Apply & Respring.\n\n"
-        @"• Local AI (Offline, llama.cpp)\n  Download a .gguf model below, turn ON Use Local AI (beta), tap Start Local Server, and wait 5–10s on A10. Use http://127.0.0.1:8080/v1/chat/completions (not https://).\n\n"
-        @"• Open SiriAI (Orb + Chat)\n  Test online or offline inside Settings with the frosted orb.\n\n"
+        @"• Local AI (Offline, llama.cpp)\n  Pick one of 5 models in Local Model (.gguf), tap Download Selected Local Model, turn ON Use Local AI (beta), and tap Start Local Server.\n\n"
+        @"• Offline Voice (whisper.cpp)\n  siriai-whisper-cli is bundled for offline speech-to-text. Download Whisper Tiny.en (32 MB) for Orb + Chat Mic transcription.\n\n"
         @"• Use Classic Siri\n  Toggle ON anytime to get normal Apple Siri back.\n\n"
         @"• Allow Cellular Data\n  Leave ON so Gemini and ChatGPT work on mobile data and Wi-Fi.\n\n"
         @"• Files Installed\n  Check bundled engines and swipe left on downloaded models to delete them.";
@@ -469,6 +587,7 @@ static NSString *siriAIFormatBytes(unsigned long long bytes) {
         @"• SIRIAI_INVALID_KEY — HTTP 401 / 403 wrong or expired key.\n"
         @"• SIRIAI_BAD_MODEL — HTTP 404 or blocked model (< Gemini 3.x).\n"
         @"• SIRIAI_RATE_LIMIT — HTTP 429 quota hit or too many requests.\n"
+        @"• SIRIAI_TIMEOUT — Online request took longer than 60s.\n"
         @"• SIRIAI_SERVER_ERROR — HTTP 500–503 server issue.\n"
         @"• SIRIAI_NO_INTERNET — Offline, DNS failed, or cellular blocked.\n\n"
         @"LOCAL AI STOP CODES (LLAMA.CPP)\n\n"
@@ -513,7 +632,7 @@ static NSString *siriAIFormatBytes(unsigned long long bytes) {
 
     NSString *modelPath = [self resolveLocalModelPath];
     if (!modelPath) {
-        [self showAlertTitle:@"SIRIAI_LOCAL_MODEL_MISSING" message:@"No .gguf model downloaded yet. Tap Download Qwen 2.5 0.5B or Download Gemma 3 1B below first."];
+        [self showAlertTitle:@"SIRIAI_LOCAL_MODEL_MISSING" message:@"No .gguf model downloaded yet. Pick a model in Local Model (.gguf) and tap Download Selected Local Model."];
         return;
     }
 
@@ -550,16 +669,34 @@ static NSString *siriAIFormatBytes(unsigned long long bytes) {
     [self showAlertTitle:@"Local Server Stopped" message:@"siriai-llama-server has been stopped."];
 }
 
-- (void)downloadQwenModel {
-    [self startDownloadFromURL:@"https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/main/qwen2.5-0.5b-instruct-q4_k_m.gguf"
-                      filename:@"qwen2.5-0.5b-instruct-q4_k_m.gguf"
-                         title:@"Downloading Qwen 2.5 0.5B"];
+- (void)downloadSelectedLocalModel {
+    CFPreferencesAppSynchronize((__bridge CFStringRef)kPrefsSuite);
+    NSUserDefaults *prefs = [[NSUserDefaults alloc] initWithSuiteName:kPrefsSuite];
+    NSString *selected = [prefs stringForKey:@"localModel"];
+    if (selected.length == 0) selected = @"qwen2.5-0.5b-instruct-q4_k_m.gguf";
+
+    NSDictionary *urls = @{
+        @"smollm2-360m-instruct-q8_0.gguf": @"https://huggingface.co/HuggingFaceTB/SmolLM2-360M-Instruct-GGUF/resolve/main/smollm2-360m-instruct-q8_0.gguf",
+        @"qwen2.5-0.5b-instruct-q4_k_m.gguf": @"https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/main/qwen2.5-0.5b-instruct-q4_k_m.gguf",
+        @"tinyllama-1.1b-chat-v1.0.Q4_K_M.gguf": @"https://huggingface.co/TheBloke/TinyLlama-1.1B-Chat-v1.0-GGUF/resolve/main/tinyllama-1.1b-chat-v1.0.Q4_K_M.gguf",
+        @"gemma-3-1b-it-Q4_K_M.gguf": @"https://huggingface.co/ggml-org/gemma-3-1b-it-GGUF/resolve/main/gemma-3-1b-it-Q4_K_M.gguf",
+        @"Llama-3.2-1B-Instruct-Q4_K_M.gguf": @"https://huggingface.co/bartowski/Llama-3.2-1B-Instruct-GGUF/resolve/main/Llama-3.2-1B-Instruct-Q4_K_M.gguf"
+    };
+
+    NSString *urlStr = urls[selected];
+    if (!urlStr) {
+        [self showAlertTitle:@"Unknown Model" message:[NSString stringWithFormat:@"No download URL found for %@.", selected]];
+        return;
+    }
+    self.downloadingWhisper = NO;
+    [self startDownloadFromURL:urlStr filename:selected title:[NSString stringWithFormat:@"Downloading %@", selected]];
 }
 
-- (void)downloadGemmaModel {
-    [self startDownloadFromURL:@"https://huggingface.co/ggml-org/gemma-3-1b-it-GGUF/resolve/main/gemma-3-1b-it-Q4_K_M.gguf"
-                      filename:@"gemma-3-1b-it-Q4_K_M.gguf"
-                         title:@"Downloading Gemma 3 1B"];
+- (void)downloadWhisperModel {
+    self.downloadingWhisper = YES;
+    [self startDownloadFromURL:@"https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny.en-q5_1.bin"
+                      filename:kWhisperModelName
+                         title:@"Downloading Whisper Tiny.en (32 MB)"];
 }
 
 - (void)startDownloadFromURL:(NSString *)urlStr filename:(NSString *)filename title:(NSString *)title {
@@ -601,14 +738,18 @@ static NSString *siriAIFormatBytes(unsigned long long bytes) {
     UIAlertController *alert = self.downloadAlert;
     self.downloadAlert = nil;
     self.downloadTask = nil;
+    BOOL isWhisper = self.downloadingWhisper;
 
     void (^doneBlock)(void) = ^{
         if (ok) {
-            NSUserDefaults *prefs = [[NSUserDefaults alloc] initWithSuiteName:kPrefsSuite];
-            [prefs setObject:self.downloadFilename forKey:@"localModel"];
-            [prefs synchronize];
-            notify_post(kPrefsChangedNotification);
-            [self showAlertTitle:@"Download Complete" message:[NSString stringWithFormat:@"Saved %@.\nYou can now tap Start Local Server.", self.downloadFilename]];
+            if (!isWhisper) {
+                NSUserDefaults *prefs = [[NSUserDefaults alloc] initWithSuiteName:kPrefsSuite];
+                [prefs setObject:self.downloadFilename forKey:@"localModel"];
+                [prefs synchronize];
+                notify_post(kPrefsChangedNotification);
+            }
+            NSString *nextStep = isWhisper ? @"Whisper Tiny.en saved." : @"You can now tap Start Local Server.";
+            [self showAlertTitle:@"Download Complete" message:[NSString stringWithFormat:@"Saved %@.\n%@", self.downloadFilename, nextStep]];
         } else {
             [self showAlertTitle:@"Download Failed" message:moveErr.localizedDescription ?: @"Could not save model file."];
         }

@@ -24,6 +24,11 @@ extern char **environ;
 @property (nonatomic, copy) NSString *text;
 @end
 
+@interface SASSpeechRecognized : NSObject
+@property (nonatomic, strong) id recognition;
+- (NSString *)af_bestTextInterpretation;
+@end
+
 @interface SAUIUserUtteranceView : UIView
 @property (nonatomic, copy) NSString *text;
 @end
@@ -82,6 +87,8 @@ static NSString *gLastHandledQuery = nil;
 static NSDate *gLastHandledDate = nil;
 static NSUInteger gActiveQueryId = 0;
 static __weak UIViewController *gActiveSiriVC = nil;
+static NSString *gPendingQuery = nil;
+static NSString *gPendingReply = nil;
 static id gOfflineActionHelper = nil;
 
 static NSString *formatStopCodeForError(NSError *error, BOOL isLocal) {
@@ -127,15 +134,16 @@ static NSString *normalizeModelId(NSString *rawModel) {
         @"gemini-4-carbon": @"gemini-4-carbon",
         @"gemini-4-neon": @"gemini-4-neon",
         @"gemini-4-hydrogen": @"gemini-4-hydrogen",
+        @"gemini-helium": @"gemini-helium",
         @"gemini-3.8-flash": @"gemini-3.8-flash",
-        @"gemini-3.7-flash": @"gemini-3.7-flash",
+        @"gemini-3.7-flash": @"gemini-3.8-flash",
         @"gemini-3.6-flash": @"gemini-3.6-flash",
-        @"gemini-3.5-flash": @"gemini-3.5-flash",
+        @"gemini-3.5-flash": @"gemini-3.6-flash",
         @"gemini-3.5-flash-lite": @"gemini-3.5-flash-lite",
         @"gemini-3.1-pro": @"gemini-3.1-pro-preview",
         @"gemini-3.1-pro-preview": @"gemini-3.1-pro-preview",
-        @"gemini-3.1-flash-lite": @"gemini-3.1-flash-lite-preview",
-        @"gemini-3.1-flash-lite-preview": @"gemini-3.1-flash-lite-preview"
+        @"gemini-3.1-flash-lite": @"gemini-3.1-flash-lite",
+        @"gemini-3.1-flash-lite-preview": @"gemini-3.1-flash-lite"
     };
     return map[trimmed] ?: trimmed;
 }
@@ -155,6 +163,7 @@ static NSString *normalizeLocalURL(NSString *rawUrl) {
 static BOOL isModelBlocked(NSString *modelId) {
     if (!modelId || modelId.length == 0) return YES;
     NSString *lower = [modelId lowercaseString];
+    if ([lower isEqualToString:@"gemini-helium"]) return NO;
     NSRegularExpression *regex = [NSRegularExpression regularExpressionWithPattern:@"^gemini-([0-9]+)(?:\\.([0-9]+))?" options:0 error:nil];
     NSTextCheckingResult *match = [regex firstMatchInString:lower options:0 range:NSMakeRange(0, lower.length)];
     if (!match) return YES;
@@ -284,6 +293,8 @@ static UIView *findFullScreenSiriWindow(void) {
 
 static void removeSiriAIBottomBox(void) {
     dispatch_async(dispatch_get_main_queue(), ^{
+        gPendingQuery = nil;
+        gPendingReply = nil;
         if (gActiveSiriVC && gActiveSiriVC.view.window) {
             [[gActiveSiriVC.view.window viewWithTag:kSiriAIBoxTag] removeFromSuperview];
         }
@@ -393,6 +404,8 @@ static void showSiriAIBottomBox(NSString *queryText, NSString *replyText);
 static void showSiriAIBottomBox(NSString *queryText, NSString *replyText) {
     dispatch_async(dispatch_get_main_queue(), ^{
         loadPreferences();
+        gPendingQuery = [queryText copy];
+        gPendingReply = [replyText copy];
         UIView *hostView = findFullScreenSiriWindow();
         if (!hostView) return;
         [[hostView viewWithTag:kSiriAIBoxTag] removeFromSuperview];
@@ -612,14 +625,26 @@ static void dispatchAIQuery(NSString *query) {
     });
 }
 
-static NSString *extractLabelTextFromView(UIView *view) {
+static NSString *extractAnyTextFromView(UIView *view) {
     if (!view) return nil;
+    NSString *raw = nil;
     if ([view isKindOfClass:[UILabel class]]) {
-        NSString *t = [((UILabel *)view).text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        raw = ((UILabel *)view).text;
+    } else if ([view isKindOfClass:[UITextView class]]) {
+        raw = ((UITextView *)view).text;
+    } else if ([view respondsToSelector:@selector(text)]) {
+        id val = [view valueForKey:@"text"];
+        if ([val isKindOfClass:[NSString class]]) raw = val;
+    } else if ([view respondsToSelector:@selector(attributedText)]) {
+        id val = [view valueForKey:@"attributedText"];
+        if ([val isKindOfClass:[NSAttributedString class]]) raw = [(NSAttributedString *)val string];
+    }
+    if (raw) {
+        NSString *t = [raw stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
         if (t.length > 0 && ![t isEqualToString:@"..."] && ![t isEqualToString:@"…"]) return t;
     }
     for (UIView *sub in view.subviews) {
-        NSString *found = extractLabelTextFromView(sub);
+        NSString *found = extractAnyTextFromView(sub);
         if (found.length > 0) return found;
     }
     return nil;
@@ -656,7 +681,9 @@ static NSString *extractTextFromSpeechPhrases(NSArray *phrases) {
     %orig;
     gActiveSiriVC = self;
     loadPreferences();
-    if (gEnabled && gAlwaysUseGemini && !gUseClassicSiri && (gUseLocalAI || [gProvider isEqualToString:@"local"])) {
+    if (gPendingReply.length > 0) {
+        showSiriAIBottomBox(gPendingQuery, gPendingReply);
+    } else if (gEnabled && gAlwaysUseGemini && !gUseClassicSiri && (gUseLocalAI || [gProvider isEqualToString:@"local"])) {
         showSiriAIBottomBox(@"Local AI (Offline)", @"Speak normally if online, or tap Offline Mic / Type below.");
     }
 }
@@ -678,7 +705,9 @@ static NSString *extractTextFromSpeechPhrases(NSArray *phrases) {
     %orig;
     gActiveSiriVC = self;
     loadPreferences();
-    if (gEnabled && gAlwaysUseGemini && !gUseClassicSiri && (gUseLocalAI || [gProvider isEqualToString:@"local"])) {
+    if (gPendingReply.length > 0) {
+        showSiriAIBottomBox(gPendingQuery, gPendingReply);
+    } else if (gEnabled && gAlwaysUseGemini && !gUseClassicSiri && (gUseLocalAI || [gProvider isEqualToString:@"local"])) {
         showSiriAIBottomBox(@"Local AI (Offline)", @"Speak normally if online, or tap Offline Mic / Type below.");
     }
 }
@@ -700,6 +729,22 @@ static NSString *extractTextFromSpeechPhrases(NSArray *phrases) {
     %orig;
     if ([speech respondsToSelector:@selector(phrases)]) {
         NSString *t = extractTextFromSpeechPhrases([speech valueForKey:@"phrases"]);
+        if (t) dispatchAIQuery(t);
+    }
+}
+- (void)siriSession:(id)session didRecognizeSpeechPhrases:(NSArray *)phrases correctionIdentifier:(id)identifier {
+    %orig; NSString *t = extractTextFromSpeechPhrases(phrases); if (t) dispatchAIQuery(t);
+}
+%end
+
+%hook SASSpeechRecognized
+- (void)setRecognition:(id)recognition {
+    %orig;
+    if ([self respondsToSelector:@selector(af_bestTextInterpretation)]) {
+        NSString *t = [self af_bestTextInterpretation];
+        if ([t isKindOfClass:[NSString class]] && t.length > 0) dispatchAIQuery(t);
+    } else if ([recognition respondsToSelector:@selector(phrases)]) {
+        NSString *t = extractTextFromSpeechPhrases([recognition valueForKey:@"phrases"]);
         if (t) dispatchAIQuery(t);
     }
 }
@@ -743,7 +788,7 @@ static NSString *extractTextFromSpeechPhrases(NSArray *phrases) {
 - (void)layoutSubviews {
     %orig;
     if (gEnabled && gAlwaysUseGemini && !gUseClassicSiri) {
-        NSString *t = extractLabelTextFromView(self);
+        NSString *t = extractAnyTextFromView(self);
         if (t.length > 0) dispatchAIQuery(t);
         self.hidden = YES;
     }

@@ -298,7 +298,7 @@
 			<key>label</key>
 			<string>Local AI (beta)</string>
 			<key>footerText</key>
-			<string>Use http:// (not https://) for the local llama.cpp server on port 8080.</string>
+			<string>Download a .gguf model first, then tap Start Local Server and wait 5–10s on A10. Use http:// (not https://).</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -327,6 +327,64 @@
 			<string>http://127.0.0.1:8080/v1/chat/completions</string>
 			<key>PostNotification</key>
 			<string>com.terenceethan33.siriai/prefsChanged</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSLinkListCell</string>
+			<key>default</key>
+			<string>qwen2.5-0.5b-instruct-q4_k_m.gguf</string>
+			<key>defaults</key>
+			<string>com.terenceethan33.siriai</string>
+			<key>detail</key>
+			<string>PSListItemsController</string>
+			<key>key</key>
+			<string>localModel</string>
+			<key>label</key>
+			<string>Local Model (.gguf)</string>
+			<key>validTitles</key>
+			<array>
+				<string>Qwen 2.5 0.5B (Fastest, 491 MB)</string>
+				<string>Gemma 3 1B (806 MB)</string>
+			</array>
+			<key>validValues</key>
+			<array>
+				<string>qwen2.5-0.5b-instruct-q4_k_m.gguf</string>
+				<string>gemma-3-1b-it-Q4_K_M.gguf</string>
+			</array>
+			<key>PostNotification</key>
+			<string>com.terenceethan33.siriai/prefsChanged</string>
+		</dict>
+		<dict>
+			<key>action</key>
+			<string>startLocalServer</string>
+			<key>cell</key>
+			<string>PSButtonCell</string>
+			<key>label</key>
+			<string>Start Local Server</string>
+		</dict>
+		<dict>
+			<key>action</key>
+			<string>stopLocalServer</string>
+			<key>cell</key>
+			<string>PSButtonCell</string>
+			<key>label</key>
+			<string>Stop Local Server</string>
+		</dict>
+		<dict>
+			<key>action</key>
+			<string>downloadQwenModel</string>
+			<key>cell</key>
+			<string>PSButtonCell</string>
+			<key>label</key>
+			<string>Download Qwen 2.5 0.5B (491 MB)</string>
+		</dict>
+		<dict>
+			<key>action</key>
+			<string>downloadGemmaModel</string>
+			<key>cell</key>
+			<string>PSButtonCell</string>
+			<key>label</key>
+			<string>Download Gemma 3 1B (806 MB)</string>
 		</dict>
 		<dict>
 			<key>cell</key>

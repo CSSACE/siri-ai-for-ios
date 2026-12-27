@@ -8,204 +8,57 @@
       "tabname": "Details",
       "class": "DepictionStackView",
       "views": [
-        {
-          "class": "DepictionSubheaderView",
-          "useMargins": true,
-          "title": "SiriAI"
-        },
-        {
-          "class": "DepictionMarkdownView",
-          "markdown": "Replace Apple Siri on rootful iOS 15–16 with **Gemini**, **ChatGPT (Paid) (beta)**, or **Local AI** powered by `llama.cpp` and `whisper.cpp`.\n\nIncludes a frosted **Orb + Chat** overlay, **Files Installed** manager, and Windows-style **Stop Codes** for easy troubleshooting."
-        },
-        {
-          "class": "DepictionSeparatorView"
-        },
-        {
-          "class": "DepictionTableTextView",
-          "title": "Version",
-          "text": "2.0"
-        },
-        {
-          "class": "DepictionTableTextView",
-          "title": "Compatibility",
-          "text": "iOS 15.0 – 16.x (Rootful)"
-        },
-        {
-          "class": "DepictionTableTextView",
-          "title": "Developer",
-          "text": "terenceethan33"
-        }
+        { "class": "DepictionSubheaderView", "useMargins": true, "title": "SiriAI" },
+        { "class": "DepictionMarkdownView", "markdown": "Replace Apple Siri on rootful & rootless iOS 15–16+ with **Gemini**, **ChatGPT (Paid) (beta)**, or **Local AI** powered by `llama.cpp` and `whisper.cpp`.\n\nIncludes a frosted **Orb + Chat** overlay, **Files Installed** manager, and Windows-style **Stop Codes** for easy troubleshooting." },
+        { "class": "DepictionSeparatorView" },
+        { "class": "DepictionTableTextView", "title": "Version", "text": "2.0" },
+        { "class": "DepictionTableTextView", "title": "Compatibility", "text": "iOS 15.0 – 16.x (Rootful & Rootless)" },
+        { "class": "DepictionTableTextView", "title": "Developer", "text": "terenceethan33" }
       ]
     },
     {
       "tabname": "Tips",
       "class": "DepictionStackView",
       "views": [
-        {
-          "class": "DepictionSubheaderView",
-          "useMargins": true,
-          "title": "Features & How to Enable"
-        },
-        {
-          "class": "DepictionMarkdownView",
-          "markdown": "**Gemini (Default)**\n- Go to **Settings → SiriAI → AI Provider** and pick **Gemini**.\n- Paste your API key in **Gemini API Key**, choose any Gemini 3.x or 4.x model, and pick a **Thinking Level**.\n- Tap **Apply & Respring**."
-        },
-        {
-          "class": "DepictionSeparatorView"
-        },
-        {
-          "class": "DepictionMarkdownView",
-          "markdown": "**ChatGPT (Paid) (beta)**\n- Set **AI Provider** to **ChatGPT (beta)**.\n- Paste your paid OpenAI API key (`sk-...`) in **OpenAI API Key (Paid)** and pick a model.\n- Tap **Apply & Respring**."
-        },
-        {
-          "class": "DepictionSeparatorView"
-        },
-        {
-          "class": "DepictionMarkdownView",
-          "markdown": "**Local AI (Offline, llama.cpp)**\n- Open **Settings → SiriAI → Local AI (beta)**, download a `.gguf` model, and tap **Start Local Server**.\n- Wait 5–10 seconds for the model to load (especially on A10 devices).\n- Make sure **Local Server URL** starts with `http://` (not `https://`): `http://127.0.0.1:8080/v1/chat/completions`."
-        },
-        {
-          "class": "DepictionSeparatorView"
-        },
-        {
-          "class": "DepictionMarkdownView",
-          "markdown": "**Orb + Chat & Offline Voice**\n- Open **Settings → SiriAI → Open SiriAI (Orb + Chat)** to chat with the frosted glass orb.\n- In **Voices**, you can download the 32 MB offline Whisper model (`ggml-tiny.en-q5_1.bin`)."
-        },
-        {
-          "class": "DepictionSeparatorView"
-        },
-        {
-          "class": "DepictionMarkdownView",
-          "markdown": "**Use Classic Siri**\n- Turn ON **Use Classic Siri** in **Settings → SiriAI** anytime you want normal Apple Siri back without uninstalling SiriAI."
-        },
-        {
-          "class": "DepictionSeparatorView"
-        },
-        {
-          "class": "DepictionMarkdownView",
-          "markdown": "**Allow Cellular Data**\n- Leave **Allow Cellular Data** ON so Gemini and ChatGPT work on mobile data as well as Wi-Fi."
-        },
-        {
-          "class": "DepictionSeparatorView"
-        },
-        {
-          "class": "DepictionMarkdownView",
-          "markdown": "**Files Installed**\n- Open **Settings → SiriAI → Files Installed** to see bundled engines (`siriai-llama-server`, `siriai-whisper-cli`) and downloaded models.\n- Swipe left on any downloaded model to delete it and free storage."
-        }
+        { "class": "DepictionSubheaderView", "useMargins": true, "title": "Features & How to Enable" },
+        { "class": "DepictionMarkdownView", "markdown": "**Gemini (Default)** — Pick Gemini under AI Provider, paste your API key, pick any Gemini 3.x or 4.x model, and tap Apply & Respring.\n\n**ChatGPT (Paid) (beta)** — Pick ChatGPT (beta), paste your paid OpenAI API key (`sk-...`), pick a model, and tap Apply & Respring.\n\n**Local AI (Offline, llama.cpp)** — Turn ON Use Local AI (beta). Use `http://127.0.0.1:8080/v1/chat/completions` (not `https://`). Wait 5–10s after starting on A10.\n\n**Orb + Chat** — Open Settings → SiriAI → Open SiriAI (Orb + Chat).\n\n**Use Classic Siri** — Toggle ON anytime to get normal Apple Siri back.\n\n**Allow Cellular Data** — Leave ON so Gemini and ChatGPT work on mobile data and Wi-Fi.\n\n**Files Installed** — Check bundled engines and swipe left on downloaded models to delete them." }
       ]
     },
     {
       "tabname": "Stop Codes",
       "class": "DepictionStackView",
       "views": [
-        {
-          "class": "DepictionSubheaderView",
-          "useMargins": true,
-          "title": "Online Stop Codes (Gemini / ChatGPT)"
-        },
-        {
-          "class": "DepictionMarkdownView",
-          "markdown": "- **SIRIAI_NO_API_KEY** — API key is empty. Paste your Gemini or OpenAI key in Settings → SiriAI.\n- **SIRIAI_INVALID_KEY** — HTTP `401` / `403`. Your API key is wrong, expired, or blocked.\n- **SIRIAI_BAD_MODEL** — HTTP `404` or blocked model (< Gemini 3.x). Pick a supported model in Settings.\n- **SIRIAI_RATE_LIMIT** — HTTP `429`. Quota reached or too many requests. Wait a minute or switch model.\n- **SIRIAI_SERVER_ERROR** — HTTP `500`–`503`. Google or OpenAI's server is having trouble. Try again soon.\n- **SIRIAI_NO_INTERNET** — Device is offline, DNS failed, or cellular data is turned off. Check Wi-Fi or enable **Allow Cellular Data**."
-        },
-        {
-          "class": "DepictionSeparatorView"
-        },
-        {
-          "class": "DepictionSubheaderView",
-          "useMargins": true,
-          "title": "Local AI Stop Codes (llama.cpp)"
-        },
-        {
-          "class": "DepictionMarkdownView",
-          "markdown": "- **SIRIAI_SERVER_ERROR_LOCAL_AI** — Local `llama.cpp` server crashed or returned HTTP `500`–`502`. Restart the local server.\n- **SIRIAI_LOCAL_OFFLINE** — Could not reach `127.0.0.1:8080`. Tap **Start Local Server** and wait 5–10 seconds.\n- **SIRIAI_LOCAL_TIMEOUT** — Local AI took too long to answer on A10. Try a smaller `.gguf` model.\n- **SIRIAI_LOCAL_BAD_URL** — Invalid Local Server URL. Use `http://127.0.0.1:8080/v1/chat/completions`.\n- **SIRIAI_LOCAL_MODEL_MISSING** — HTTP `404` from local server. No `.gguf` model loaded or wrong endpoint path.\n- **SIRIAI_LOCAL_ENGINE_BUSY** — HTTP `429` / `503`. Local server is still loading the model. Wait 5–10 seconds.\n- **SIRIAI_LOCAL_BAD_JSON** — Local server returned unreadable non-JSON output.\n- **SIRIAI_LOCAL_EMPTY_REPLY** — HTTP `200` with blank output text."
-        }
+        { "class": "DepictionSubheaderView", "useMargins": true, "title": "Online Stop Codes (Gemini / ChatGPT)" },
+        { "class": "DepictionMarkdownView", "markdown": "- **SIRIAI_NO_API_KEY** — API key is empty.\n- **SIRIAI_INVALID_KEY** — HTTP `401` / `403` wrong or expired key.\n- **SIRIAI_BAD_MODEL** — HTTP `404` or blocked model (< Gemini 3.x).\n- **SIRIAI_RATE_LIMIT** — HTTP `429` quota hit or too many requests.\n- **SIRIAI_SERVER_ERROR** — HTTP `500`–`503` server issue.\n- **SIRIAI_NO_INTERNET** — Offline, DNS failed, or cellular blocked." },
+        { "class": "DepictionSeparatorView" },
+        { "class": "DepictionSubheaderView", "useMargins": true, "title": "Local AI Stop Codes (llama.cpp)" },
+        { "class": "DepictionMarkdownView", "markdown": "- **SIRIAI_SERVER_ERROR_LOCAL_AI** — Local server crashed / HTTP `500`–`502`.\n- **SIRIAI_LOCAL_OFFLINE** — Could not reach `127.0.0.1:8080`.\n- **SIRIAI_LOCAL_TIMEOUT** — Took too long on A10.\n- **SIRIAI_LOCAL_BAD_URL** — Invalid URL (use `http://`).\n- **SIRIAI_LOCAL_MODEL_MISSING** — HTTP `404` no `.gguf` loaded.\n- **SIRIAI_LOCAL_ENGINE_BUSY** — HTTP `429` / `503` still loading.\n- **SIRIAI_LOCAL_BAD_JSON** — Unreadable non-JSON output.\n- **SIRIAI_LOCAL_EMPTY_REPLY** — HTTP `200` with blank reply." }
       ]
     },
     {
       "tabname": "Changelog",
       "class": "DepictionStackView",
       "views": [
-        {
-          "class": "DepictionSubheaderView",
-          "useMargins": true,
-          "title": "2.0"
-        },
-        {
-          "class": "DepictionMarkdownView",
-          "markdown": "- Full 2.0 release\n- Removed OpenRouter\n- Added Files Installed page with swipe-to-delete\n- Bundled whisper.cpp CLI (`siriai-whisper-cli`)\n- Added Windows-style `SIRIAI_*` stop codes (including Local AI codes)\n- Added **Tips** and **Stop Codes** tabs in Sileo\n- Restored real Siri replacement hooks and fixed Allow Cellular Data defaulting to ON"
-        },
-        {
-          "class": "DepictionSeparatorView"
-        },
-        {
-          "class": "DepictionSubheaderView",
-          "useMargins": true,
-          "title": "v2.0beta5Patched"
-        },
-        {
-          "class": "DepictionMarkdownView",
-          "markdown": "**Bugs fixed**\n- Fix the bug when you change the setting or set up Siri it wouldn't respond"
-        },
-        {
-          "class": "DepictionSeparatorView"
-        },
-        {
-          "class": "DepictionSubheaderView",
-          "useMargins": true,
-          "title": "v2.0beta5"
-        },
-        {
-          "class": "DepictionMarkdownView",
-          "markdown": "**Bugs fixed**\n- Fixed a respring loop caused by unsafe preference loading on startup\n- Fixed Apply & Respring by stopping siriai-llama-server first and using sbreload\n- Fixed Hey Siri / audio session getting stuck after SiriAI speaks\n- Fixed Local AI empty replies with Gemma 3 (removed system role message)\n- Fixed Local AI hiding real server errors behind \"No answer returned.\"\n- Fixed slow Local AI responses on A10 (lowered max_tokens to 80)\n\n**Added features**\n- Added nested Settings pages: Local AI (beta), Voices, and Model Selection (Gemini / ChatGPT)\n- Added Use Classic Siri toggle\n- Added Allow Cellular Data toggle (auto-switches to Local AI when offline or on cellular with toggle off)\n- Added Open SiriAI (Orb + Chat) inside Settings with pulsing Siri orb and frosted-glass text box (works online and offline)\n- Added offline voice model download button (ggml-tiny.en-q5_1.bin, 32 MB) in Voices"
-        },
-        {
-          "class": "DepictionSeparatorView"
-        },
-        {
-          "class": "DepictionSubheaderView",
-          "useMargins": true,
-          "title": "v1.4"
-        },
-        {
-          "class": "DepictionMarkdownView",
-          "markdown": "**Bugs fixed**\n- None\n\n**Added Features**\n- Removed Siri top text box like safari, news, and etc\n- Move the text from Like LPM warning to Siri text box"
-        },
-        {
-          "class": "DepictionSeparatorView"
-        },
-        {
-          "class": "DepictionSubheaderView",
-          "useMargins": true,
-          "title": "v1.3"
-        },
-        {
-          "class": "DepictionMarkdownView",
-          "markdown": "**Bugs fixed**\n- None"
-        },
-        {
-          "class": "DepictionSeparatorView"
-        },
-        {
-          "class": "DepictionSubheaderView",
-          "useMargins": true,
-          "title": "v1.2"
-        },
-        {
-          "class": "DepictionMarkdownView",
-          "markdown": "**Bugs fixed**\n- None\n\n**New features**\n- New text box and copy"
-        },
-        {
-          "class": "DepictionSeparatorView"
-        },
-        {
-          "class": "DepictionSubheaderView",
-          "useMargins": true,
-          "title": "v1.0"
-        },
-        {
-          "class": "DepictionMarkdownView",
-          "markdown": "- INITIAL RELEASE"
-        }
+        { "class": "DepictionSubheaderView", "useMargins": true, "title": "2.0" },
+        { "class": "DepictionMarkdownView", "markdown": "- Full 2.0 release\n- Added Rootless (`iphoneos-arm64`) support alongside Rootful (`iphoneos-arm`)\n- Removed OpenRouter\n- Added Files Installed page with swipe-to-delete\n- Bundled whisper.cpp CLI (`siriai-whisper-cli`)\n- Added Windows-style `SIRIAI_*` stop codes (including Local AI codes)\n- Added **Tips** and **Stop Codes** tabs in Sileo and Settings\n- Restored real Siri replacement hooks and fixed Allow Cellular Data defaulting to ON" },
+        { "class": "DepictionSeparatorView" },
+        { "class": "DepictionSubheaderView", "useMargins": true, "title": "v2.0beta5Patched" },
+        { "class": "DepictionMarkdownView", "markdown": "**Bugs fixed**\n- Fix the bug when you change the setting or set up Siri it wouldn't respond" },
+        { "class": "DepictionSeparatorView" },
+        { "class": "DepictionSubheaderView", "useMargins": true, "title": "v2.0beta5" },
+        { "class": "DepictionMarkdownView", "markdown": "**Bugs fixed**\n- Fixed a respring loop caused by unsafe preference loading on startup\n- Fixed Apply & Respring by stopping siriai-llama-server first and using sbreload\n- Fixed Hey Siri / audio session getting stuck after SiriAI speaks\n- Fixed Local AI empty replies with Gemma 3 (removed system role message)\n- Fixed Local AI hiding real server errors behind \"No answer returned.\"\n- Fixed slow Local AI responses on A10 (lowered max_tokens to 80)\n\n**Added features**\n- Added nested Settings pages: Local AI (beta), Voices, and Model Selection (Gemini / ChatGPT)\n- Added Use Classic Siri toggle\n- Added Allow Cellular Data toggle\n- Added Open SiriAI (Orb + Chat) inside Settings\n- Added offline voice model download button (ggml-tiny.en-q5_1.bin, 32 MB) in Voices" },
+        { "class": "DepictionSeparatorView" },
+        { "class": "DepictionSubheaderView", "useMargins": true, "title": "v1.4" },
+        { "class": "DepictionMarkdownView", "markdown": "**Added Features**\n- Removed Siri top text box like safari, news, and etc\n- Move the text from Like LPM warning to Siri text box" },
+        { "class": "DepictionSeparatorView" },
+        { "class": "DepictionSubheaderView", "useMargins": true, "title": "v1.3" },
+        { "class": "DepictionMarkdownView", "markdown": "**Bugs fixed**\n- None" },
+        { "class": "DepictionSeparatorView" },
+        { "class": "DepictionSubheaderView", "useMargins": true, "title": "v1.2" },
+        { "class": "DepictionMarkdownView", "markdown": "**New features**\n- New text box and copy" },
+        { "class": "DepictionSeparatorView" },
+        { "class": "DepictionSubheaderView", "useMargins": true, "title": "v1.0" },
+        { "class": "DepictionMarkdownView", "markdown": "- INITIAL RELEASE" }
       ]
     }
   ]

@@ -1,6 +1,6 @@
 {
   "minVersion": "0.1",
-  "headerImage": "https://raw.githubusercontent.com/terenceethan33/siri-ai-for-rootful-ios/main/Prefs/Resources/icon.png",
+  "headerImage": "https://raw.githubusercontent.com/terenceethan33/siri-ai-for-ios/main/Prefs/Resources/icon.png",
   "tintColor": "#5E5CE6",
   "class": "DepictionTabView",
   "tabs": [
@@ -21,7 +21,7 @@
       "class": "DepictionStackView",
       "views": [
         { "class": "DepictionSubheaderView", "useMargins": true, "title": "Features & How to Enable" },
-        { "class": "DepictionMarkdownView", "markdown": "**Gemini (Default)** — Pick Gemini under AI Provider, paste your API key, pick any Gemini 3.x or 4.x model, and tap Apply & Respring. Times out after 60s.\n\n**ChatGPT (Paid) (beta)** — Pick ChatGPT (beta), paste your paid OpenAI API key (`sk-...`), pick a model, and tap Apply & Respring.\n\n**Offline Siri (Local AI + whisper.cpp)** — Pick a `.gguf` model, tap Download Selected Local Model, tap Download Offline Voice for Siri (32 MB), turn ON Use Local AI (beta), and tap Start Local Server. Open Siri offline and tap Offline Mic or Type inside the card.\n\n**Use Classic Siri** — Toggle ON anytime to get normal Apple Siri back.\n\n**Allow Cellular Data** — Leave ON so Gemini and ChatGPT work on mobile data and Wi-Fi.\n\n**Files Installed** — Check bundled engines and swipe left on downloaded models to delete them." }
+        { "class": "DepictionMarkdownView", "markdown": "**Gemini (Default)** — Pick Gemini under AI Provider, paste your API key, pick Gemini 3.5 Flash Lite or Gemini 3.8 Flash, and tap Apply & Respring. Times out after 60s.\n\n**ChatGPT (Paid) (beta)** — Pick ChatGPT (beta), paste your paid OpenAI API key (`sk-...`), pick a model, and tap Apply & Respring.\n\n**Offline Siri (Local AI + whisper.cpp)** — Pick a `.gguf` model, tap Download Selected Local Model, tap Download Offline Voice for Siri (32 MB), turn ON Use Local AI (beta), and tap Start Local Server. Open Siri offline and tap Offline Mic or Type inside the card.\n\n**Use Classic Siri** — Toggle ON anytime to get normal Apple Siri back.\n\n**Allow Cellular Data** — Leave ON so Gemini and ChatGPT work on mobile data and Wi-Fi.\n\n**Files Installed** — Check bundled engines and swipe left on downloaded models to delete them." }
       ]
     },
     {
@@ -33,32 +33,6 @@
         { "class": "DepictionSeparatorView" },
         { "class": "DepictionSubheaderView", "useMargins": true, "title": "Local AI Stop Codes (llama.cpp)" },
         { "class": "DepictionMarkdownView", "markdown": "- **SIRIAI_SERVER_ERROR_LOCAL_AI** — Local server crashed / HTTP `500`–`502`.\n- **SIRIAI_LOCAL_OFFLINE** — Could not reach `127.0.0.1:8080`.\n- **SIRIAI_LOCAL_TIMEOUT** — Took too long on A10.\n- **SIRIAI_LOCAL_BAD_URL** — Invalid URL (use `http://`).\n- **SIRIAI_LOCAL_MODEL_MISSING** — HTTP `404` no `.gguf` loaded.\n- **SIRIAI_LOCAL_ENGINE_BUSY** — HTTP `429` / `503` still loading.\n- **SIRIAI_LOCAL_BAD_JSON** — Unreadable non-JSON output.\n- **SIRIAI_LOCAL_EMPTY_REPLY** — HTTP `200` with blank reply." }
-      ]
-    },
-    {
-      "tabname": "Changelog",
-      "class": "DepictionStackView",
-      "views": [
-        { "class": "DepictionSubheaderView", "useMargins": true, "title": "2.0" },
-        { "class": "DepictionMarkdownView", "markdown": "- Full 2.0 release\n- Added Rootless (`iphoneos-arm64`) support alongside Rootful (`iphoneos-arm`)\n- Removed OpenRouter\n- Added Files Installed page with swipe-to-delete\n- Bundled whisper.cpp CLI (`siriai-whisper-cli`) for Offline Siri\n- Added 5 Local AI `.gguf` model downloads + Start/Stop Local Server\n- Added Windows-style `SIRIAI_*` stop codes (including `SIRIAI_TIMEOUT` & Local AI codes)\n- Added **Tips** and **Stop Codes** tabs in Sileo and Settings\n- Restored real Siri replacement hooks and fixed Allow Cellular Data defaulting to ON" },
-        { "class": "DepictionSeparatorView" },
-        { "class": "DepictionSubheaderView", "useMargins": true, "title": "v2.0beta5Patched" },
-        { "class": "DepictionMarkdownView", "markdown": "**Bugs fixed**\n- Fix the bug when you change the setting or set up Siri it wouldn't respond" },
-        { "class": "DepictionSeparatorView" },
-        { "class": "DepictionSubheaderView", "useMargins": true, "title": "v2.0beta5" },
-        { "class": "DepictionMarkdownView", "markdown": "**Bugs fixed**\n- Fixed a respring loop caused by unsafe preference loading on startup\n- Fixed Apply & Respring by stopping siriai-llama-server first and using sbreload\n- Fixed Hey Siri / audio session getting stuck after SiriAI speaks\n- Fixed Local AI empty replies with Gemma 3 (removed system role message)\n- Fixed Local AI hiding real server errors behind \"No answer returned.\"\n- Fixed slow Local AI responses on A10 (lowered max_tokens to 80)\n\n**Added features**\n- Added nested Settings pages: Local AI (beta), Voices, and Model Selection (Gemini / ChatGPT)\n- Added Use Classic Siri toggle\n- Added Allow Cellular Data toggle\n- Added Open SiriAI (Orb + Chat) inside Settings\n- Added offline voice model download button (ggml-tiny.en-q5_1.bin, 32 MB) in Voices" },
-        { "class": "DepictionSeparatorView" },
-        { "class": "DepictionSubheaderView", "useMargins": true, "title": "v1.4" },
-        { "class": "DepictionMarkdownView", "markdown": "**Added Features**\n- Removed Siri top text box like safari, news, and etc\n- Move the text from Like LPM warning to Siri text box" },
-        { "class": "DepictionSeparatorView" },
-        { "class": "DepictionSubheaderView", "useMargins": true, "title": "v1.3" },
-        { "class": "DepictionMarkdownView", "markdown": "**Bugs fixed**\n- None" },
-        { "class": "DepictionSeparatorView" },
-        { "class": "DepictionSubheaderView", "useMargins": true, "title": "v1.2" },
-        { "class": "DepictionMarkdownView", "markdown": "**New features**\n- New text box and copy" },
-        { "class": "DepictionSeparatorView" },
-        { "class": "DepictionSubheaderView", "useMargins": true, "title": "v1.0" },
-        { "class": "DepictionMarkdownView", "markdown": "- INITIAL RELEASE" }
       ]
     }
   ]

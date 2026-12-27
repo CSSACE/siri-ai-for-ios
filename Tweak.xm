@@ -244,7 +244,7 @@ static void speakTextIfEnabled(NSString *text) {
     });
 }
 
-static NSString *siriAIRunAndCapture(const char *path, char *const argv[], const char *outPath) {
+static NSString *siriAIRunAndCapture(const char *path, const char *const argv[], const char *outPath) {
     posix_spawn_file_actions_t actions;
     posix_spawn_file_actions_init(&actions);
     posix_spawn_file_actions_addopen(&actions, STDIN_FILENO, "/dev/null", O_RDONLY, 0);
@@ -252,7 +252,7 @@ static NSString *siriAIRunAndCapture(const char *path, char *const argv[], const
     posix_spawn_file_actions_addopen(&actions, STDERR_FILENO, "/dev/null", O_WRONLY, 0);
 
     pid_t pid = 0;
-    int rc = posix_spawn(&pid, path, &actions, NULL, argv, environ);
+    int rc = posix_spawn(&pid, path, &actions, NULL, (char *const *)argv, environ);
     posix_spawn_file_actions_destroy(&actions);
     if (rc == 0 && pid > 0) {
         int status = 0;
@@ -316,11 +316,11 @@ static void showSiriAIBottomBox(NSString *queryText, NSString *replyText);
         showSiriAIBottomBox(@"Offline Voice", @"Transcribing with whisper.cpp...");
         NSString *whisperModel = [kModelsDir stringByAppendingPathComponent:kWhisperModelName];
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-            char *args[] = {
+            const char *args[] = {
                 "siriai-whisper-cli",
-                "-m", (char *)[whisperModel fileSystemRepresentation],
+                "-m", [whisperModel fileSystemRepresentation],
                 "-t", "2",
-                "-f", (char *)[kSiriWavPath fileSystemRepresentation],
+                "-f", [kSiriWavPath fileSystemRepresentation],
                 "-np", "-nt",
                 NULL
             };

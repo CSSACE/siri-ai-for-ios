@@ -7,8 +7,18 @@
 #import <unistd.h>
 #import <fcntl.h>
 #import <notify.h>
+#import <stdarg.h>
 
 extern char **environ;
+
+static void siriAIDebugLog(NSString *fmt, ...) {
+    va_list ap; va_start(ap, fmt);
+    NSString *m = [[NSString alloc] initWithFormat:fmt arguments:ap];
+    va_end(ap);
+    NSString *line = [NSString stringWithFormat:@"[%@] %@\n", [NSDate date], m];
+    FILE *f = fopen("/var/tmp/siriai-debug.log", "a");
+    if (f) { fputs(line.UTF8String, f); fclose(f); }
+}
 
 #define kPrefsSuite @"com.terenceethan33.siriai"
 #define kPrefsChangedNotification "com.terenceethan33.siriai/prefsChanged"
@@ -194,6 +204,7 @@ static NSString *firstNonEmptyString(NSDictionary *prefs, NSArray<NSString *> *k
 
 static NSDictionary *siriAILoadPrefsDictionary(void) {
     NSData *data = [NSData dataWithContentsOfFile:@"/var/mobile/Library/Preferences/com.terenceethan33.siriai.plist"];
+    siriAIDebugLog(@"prefsFile data.length=%lu", (unsigned long)data.length);
     if (data.length > 0) {
         id p = [NSPropertyListSerialization propertyListWithData:data options:NSPropertyListImmutable format:NULL error:nil];
         if ([p isKindOfClass:[NSDictionary class]]) return p;
@@ -205,6 +216,7 @@ static void loadPreferences(void) {
     NSDictionary *prefs = siriAILoadPrefsDictionary();
     id enabledVal = [prefs objectForKey:@"enabled"];
     gEnabled = enabledVal ? [enabledVal boolValue] : NO;
+    siriAIDebugLog(@"loadPreferences enabled=%d keys=%lu", gEnabled, (unsigned long)prefs.count);
     id alwaysVal = [prefs objectForKey:@"alwaysUseGemini"] ?: [prefs objectForKey:@"alwaysAskGemini"];
     gAlwaysUseGemini = alwaysVal ? [alwaysVal boolValue] : YES;
     id classicVal = [prefs objectForKey:@"useClassicSiri"];
@@ -235,6 +247,7 @@ static void loadPreferences(void) {
     gVoiceId = firstNonEmptyString(prefs, @[@"voiceId"]);
     NSString *sysPrompt = firstNonEmptyString(prefs, @[@"systemPrompt"]);
     if (sysPrompt.length > 0) gSystemPrompt = sysPrompt;
+    siriAIDebugLog(@"loadPreferences provider=%@ enabled=%d deepseekKeyLen=%lu", gProvider, gEnabled, (unsigned long)gDeepSeekAPIKey.length);
 }
 
 static void prefsChangedCallback(CFNotificationCenterRef center, void *observer, CFStringRef name, const void *object, CFDictionaryRef userInfo) {
@@ -693,6 +706,7 @@ static NSString *extractTextFromSpeechPhrases(NSArray *phrases) {
 %hook SRSiriViewController
 - (void)viewWillAppear:(BOOL)animated {
     %orig;
+    siriAIDebugLog(@"SRSiriViewController viewWillAppear");
     gActiveSiriVC = (UIViewController *)self;
     loadPreferences();
     if (gPendingReply.length > 0) {
@@ -711,6 +725,7 @@ static NSString *extractTextFromSpeechPhrases(NSArray *phrases) {
 }
 - (void)siriSessionDidReceiveSpeechRecognizedCommand:(id)command {
     %orig;
+    siriAIDebugLog(@"didReceiveSpeechRecognizedCommand cmd=%@", NSStringFromClass([command class]));
     NSString *t = nil;
     if ([command respondsToSelector:@selector(af_bestTextInterpretation)]) {
         id tt = [command valueForKey:@"af_bestTextInterpretation"];
@@ -720,6 +735,7 @@ static NSString *extractTextFromSpeechPhrases(NSArray *phrases) {
         id rec = [command valueForKey:@"recognition"];
         if ([rec respondsToSelector:@selector(phrases)]) t = extractTextFromSpeechPhrases([rec valueForKey:@"phrases"]);
     }
+    siriAIDebugLog(@"didReceiveSpeechRecognizedCommand text=%@", t);
     if ([t isKindOfClass:[NSString class]] && t.length > 0) dispatchAIQuery(t);
 }
 %end
@@ -727,6 +743,7 @@ static NSString *extractTextFromSpeechPhrases(NSArray *phrases) {
 %hook SASSpeechRecognized
 - (void)setRecognition:(id)recognition {
     %orig;
+    siriAIDebugLog(@"SASSpeechRecognized setRecognition cls=%@", NSStringFromClass([recognition class]));
     if ([self respondsToSelector:@selector(af_bestTextInterpretation)]) {
         NSString *t = [self valueForKey:@"af_bestTextInterpretation"];
         if ([t isKindOfClass:[NSString class]] && t.length > 0) dispatchAIQuery(t);
@@ -740,6 +757,7 @@ static NSString *extractTextFromSpeechPhrases(NSArray *phrases) {
 
 %hook SAUIAddViews
 - (void)setViews:(NSArray *)views {
+    siriAIDebugLog(@"SAUIAddViews setViews n=%lu enabled=%d", (unsigned long)views.count, gEnabled);
     if (gEnabled && gAlwaysUseGemini && !gUseClassicSiri && [views isKindOfClass:[NSArray class]]) {
         NSMutableArray *filtered = [NSMutableArray array];
         for (id item in views) {
@@ -761,7 +779,9 @@ static NSString *extractTextFromSpeechPhrases(NSArray *phrases) {
 %end
 
 %ctor {
+    siriAIDebugLog(@"ctor start");
     loadPreferences();
+    siriAIDebugLog(@"ctor after loadPreferences enabled=%d", gEnabled);
     CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(), NULL, prefsChangedCallback, CFSTR(kPrefsChangedNotification), NULL, CFNotificationSuspensionBehaviorDeliverImmediately);
     CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(), NULL, prefsChangedCallback, CFSTR(kReloadPrefsNotification), NULL, CFNotificationSuspensionBehaviorDeliverImmediately);
     if (gEnabled) {

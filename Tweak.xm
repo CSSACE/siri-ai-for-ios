@@ -690,16 +690,72 @@ static NSString *extractTextFromSpeechPhrases(NSArray *phrases) {
 }
 
 %group SiriAIHooks
-%hook AFUISiriSession
-- (void)speechRecognized:(id)speech {
+%hook SRSiriViewController
+- (void)viewDidAppear:(BOOL)animated {
     %orig;
-    if ([speech respondsToSelector:@selector(phrases)]) {
-        NSString *t = extractTextFromSpeechPhrases([speech valueForKey:@"phrases"]);
+    gActiveSiriVC = self;
+    loadPreferences();
+    if (gPendingReply.length > 0) {
+        showSiriAIBottomBox(gPendingQuery, gPendingReply);
+    } else if (gEnabled && gAlwaysUseGemini && !gUseClassicSiri && (gUseLocalAI || [gProvider isEqualToString:@"local"])) {
+        showSiriAIBottomBox(@"Local AI (Offline)", @"Speak normally if online, or tap Offline Mic / Type below.");
+    }
+}
+- (void)viewWillDisappear:(BOOL)animated {
+    %orig;
+    gActiveQueryId++;
+    if (gSiriRecording) { gSiriRecording = NO; [gSiriRecorder stop]; gSiriRecorder = nil; }
+    removeSiriAIBottomBox();
+    if (gSynthesizer && gSynthesizer.isSpeaking) [gSynthesizer stopSpeakingAtBoundary:AVSpeechBoundaryImmediate];
+    releaseAudioSession();
+}
+- (void)siriSessionDidReceiveSpeechRecognizedCommand:(id)command {
+    %orig;
+    NSString *t = nil;
+    if ([command respondsToSelector:@selector(af_bestTextInterpretation)]) {
+        id tt = [command valueForKey:@"af_bestTextInterpretation"];
+        if ([tt isKindOfClass:[NSString class]]) t = tt;
+    }
+    if (t.length == 0 && [command respondsToSelector:@selector(recognition)]) {
+        id rec = [command valueForKey:@"recognition"];
+        if ([rec respondsToSelector:@selector(phrases)]) t = extractTextFromSpeechPhrases([rec valueForKey:@"phrases"]);
+    }
+    if ([t isKindOfClass:[NSString class]] && t.length > 0) dispatchAIQuery(t);
+}
+%end
+
+%hook SASSpeechRecognized
+- (void)setRecognition:(id)recognition {
+    %orig;
+    if ([self respondsToSelector:@selector(af_bestTextInterpretation)]) {
+        NSString *t = [self valueForKey:@"af_bestTextInterpretation"];
+        if ([t isKindOfClass:[NSString class]] && t.length > 0) dispatchAIQuery(t);
+    }
+    if ([recognition respondsToSelector:@selector(phrases)]) {
+        NSString *t = extractTextFromSpeechPhrases([recognition valueForKey:@"phrases"]);
         if (t) dispatchAIQuery(t);
     }
 }
-- (void)siriSession:(id)session didRecognizeSpeechPhrases:(NSArray *)phrases correctionIdentifier:(id)identifier {
-    %orig; NSString *t = extractTextFromSpeechPhrases(phrases); if (t) dispatchAIQuery(t);
+%end
+
+%hook SAUIAddViews
+- (void)setViews:(NSArray *)views {
+    if (gEnabled && gAlwaysUseGemini && !gUseClassicSiri && [views isKindOfClass:[NSArray class]]) {
+        NSMutableArray *filtered = [NSMutableArray array];
+        for (id item in views) {
+            if ([item isKindOfClass:NSClassFromString(@"SAUIUserUtteranceView")] && [item respondsToSelector:@selector(text)]) {
+                NSString *ut = [item valueForKey:@"text"];
+                if ([ut isKindOfClass:[NSString class]] && ut.length > 0) dispatchAIQuery(ut);
+            } else if ([item isKindOfClass:NSClassFromString(@"SAUIAssistantUtteranceView")]) {
+                [item setValue:@"" forKey:@"text"];
+                [item setValue:@"" forKey:@"speakableText"];
+                [filtered addObject:item];
+            }
+        }
+        %orig(filtered);
+        return;
+    }
+    %orig;
 }
 %end
 %end

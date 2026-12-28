@@ -691,7 +691,7 @@ static NSString *extractTextFromSpeechPhrases(NSArray *phrases) {
 
 %group SiriAIHooks
 %hook SRSiriViewController
-- (void)viewDidAppear:(BOOL)animated {
+- (void)viewWillAppear:(BOOL)animated {
     %orig;
     gActiveSiriVC = self;
     loadPreferences();
@@ -701,7 +701,7 @@ static NSString *extractTextFromSpeechPhrases(NSArray *phrases) {
         showSiriAIBottomBox(@"Local AI (Offline)", @"Speak normally if online, or tap Offline Mic / Type below.");
     }
 }
-- (void)viewWillDisappear:(BOOL)animated {
+- (void)viewDidDisappear:(BOOL)animated {
     %orig;
     gActiveQueryId++;
     if (gSiriRecording) { gSiriRecording = NO; [gSiriRecorder stop]; gSiriRecorder = nil; }

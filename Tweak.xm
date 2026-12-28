@@ -693,7 +693,7 @@ static NSString *extractTextFromSpeechPhrases(NSArray *phrases) {
 %hook SRSiriViewController
 - (void)viewWillAppear:(BOOL)animated {
     %orig;
-    gActiveSiriVC = self;
+    gActiveSiriVC = (UIViewController *)self;
     loadPreferences();
     if (gPendingReply.length > 0) {
         showSiriAIBottomBox(gPendingQuery, gPendingReply);

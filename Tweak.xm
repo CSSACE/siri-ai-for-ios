@@ -92,7 +92,6 @@ static NSUInteger gActiveQueryId = 0;
 static __weak UIViewController *gActiveSiriVC = nil;
 static NSString *gPendingQuery = nil;
 static NSString *gPendingReply = nil;
-static id gOfflineActionHelper = nil;
 
 static NSString *formatStopCodeForError(NSError *error, BOOL isLocal) {
     if (!error) return isLocal ? @"SIRIAI_SERVER_ERROR_LOCAL_AI" : @"SIRIAI_SERVER_ERROR";
@@ -333,13 +332,7 @@ static void __attribute__((unused)) removeSiriAIBottomBox(void) {
 static void dispatchAIQuery(NSString *query);
 static void showSiriAIBottomBox(NSString *queryText, NSString *replyText);
 
-@interface SiriAIOfflineActionHelper : NSObject
-- (void)offlineMicTapped;
-- (void)offlineTypeTapped;
-@end
-
-@implementation SiriAIOfflineActionHelper
-- (void)offlineMicTapped {
+static void siriAIOfflineMicTapped(void) {
     if (gSiriRecording) {
         gSiriRecording = NO;
         [gSiriRecorder stop];
@@ -405,7 +398,7 @@ static void showSiriAIBottomBox(NSString *queryText, NSString *replyText);
     showSiriAIBottomBox(@"Listening Offline...", @"Speak now, then tap Stop & Ask.");
 }
 
-- (void)offlineTypeTapped {
+static void siriAIOfflineTypeTapped(void) {
     UIViewController *presenter = gActiveSiriVC;
     if (!presenter) return;
     UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"Ask SiriAI" message:nil preferredStyle:UIAlertControllerStyleAlert];
@@ -422,7 +415,6 @@ static void showSiriAIBottomBox(NSString *queryText, NSString *replyText);
     }]];
     [presenter presentViewController:ac animated:YES completion:nil];
 }
-@end
 
 static void showSiriAIBottomBox(NSString *queryText, NSString *replyText) {
     dispatch_async(dispatch_get_main_queue(), ^{
@@ -432,7 +424,6 @@ static void showSiriAIBottomBox(NSString *queryText, NSString *replyText) {
         UIView *hostView = findFullScreenSiriWindow();
         if (!hostView) return;
         [[hostView viewWithTag:kSiriAIBoxTag] removeFromSuperview];
-        if (!gOfflineActionHelper) gOfflineActionHelper = [[SiriAIOfflineActionHelper alloc] init];
 
         UIVisualEffectView *box = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemMaterial]];
         box.tag = kSiriAIBoxTag;
@@ -490,14 +481,14 @@ static void showSiriAIBottomBox(NSString *queryText, NSString *replyText) {
             micBtn.titleLabel.font = [UIFont boldSystemFontOfSize:14.0];
             micBtn.backgroundColor = gSiriRecording ? [[UIColor systemRedColor] colorWithAlphaComponent:0.2] : [[UIColor systemIndigoColor] colorWithAlphaComponent:0.16];
             micBtn.layer.cornerRadius = 10.0;
-            [micBtn addTarget:gOfflineActionHelper action:@selector(offlineMicTapped) forControlEvents:UIControlEventTouchUpInside];
+            [micBtn addAction:[UIAction actionWithHandler:^(__kindof UIAction *a) { siriAIOfflineMicTapped(); }] forControlEvents:UIControlEventTouchUpInside];
 
             UIButton *typeBtn = [UIButton buttonWithType:UIButtonTypeSystem];
             [typeBtn setTitle:@"Type" forState:UIControlStateNormal];
             typeBtn.titleLabel.font = [UIFont boldSystemFontOfSize:14.0];
             typeBtn.backgroundColor = [[UIColor systemBlueColor] colorWithAlphaComponent:0.16];
             typeBtn.layer.cornerRadius = 10.0;
-            [typeBtn addTarget:gOfflineActionHelper action:@selector(offlineTypeTapped) forControlEvents:UIControlEventTouchUpInside];
+            [typeBtn addAction:[UIAction actionWithHandler:^(__kindof UIAction *a) { siriAIOfflineTypeTapped(); }] forControlEvents:UIControlEventTouchUpInside];
 
             [btnRow addArrangedSubview:micBtn];
             [btnRow addArrangedSubview:typeBtn];

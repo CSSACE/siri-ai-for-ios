@@ -247,7 +247,7 @@ static void prefsChangedCallback(CFNotificationCenterRef center, void *observer,
     loadPreferences();
 }
 
-static void releaseAudioSession(void) {
+static void __attribute__((unused)) releaseAudioSession(void) {
     if (!gWeOwnAudio) return;
     gWeOwnAudio = NO;
     [[AVAudioSession sharedInstance] setActive:NO withOptions:AVAudioSessionSetActiveOptionNotifyOthersOnDeactivation error:nil];
@@ -313,7 +313,7 @@ static UIView *findFullScreenSiriWindow(void) {
     return best;
 }
 
-static void removeSiriAIBottomBox(void) {
+static void __attribute__((unused)) removeSiriAIBottomBox(void) {
     dispatch_async(dispatch_get_main_queue(), ^{
         gPendingQuery = nil;
         gPendingReply = nil;
@@ -653,7 +653,7 @@ static void dispatchAIQuery(NSString *query) {
     });
 }
 
-static NSString *extractAnyTextFromView(UIView *view) {
+static NSString * __attribute__((unused)) extractAnyTextFromView(UIView *view) {
     if (!view) return nil;
     NSString *raw = nil;
     if ([view isKindOfClass:[UILabel class]]) {

@@ -16,6 +16,7 @@ static void siriAIDebugLog(NSString *fmt, ...) {
     NSString *m = [[NSString alloc] initWithFormat:fmt arguments:ap];
     va_end(ap);
     NSString *line = [NSString stringWithFormat:@"[%@] %@\n", [NSDate date], m];
+    NSLog(@"[SiriAI] %@", m);
     FILE *f = fopen("/var/tmp/siriai-debug.log", "a");
     if (f) { fputs(line.UTF8String, f); fclose(f); }
 }
@@ -203,6 +204,15 @@ static NSString *firstNonEmptyString(NSDictionary *prefs, NSArray<NSString *> *k
 }
 
 static NSDictionary *siriAILoadPrefsDictionary(void) {
+    CFStringRef suite = CFSTR("com.terenceethan33.siriai");
+    CFArrayRef keys = CFPreferencesCopyKeyList(suite, kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
+    if (keys) {
+        CFIndex n = CFArrayGetCount(keys);
+        NSDictionary *d = (__bridge_transfer NSDictionary *)CFPreferencesCopyMultiple(keys, suite, kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
+        CFRelease(keys);
+        siriAIDebugLog(@"CFPreferences keys=%ld count=%lu", (long)n, (unsigned long)d.count);
+        if (d.count > 0) return d;
+    }
     NSData *data = [NSData dataWithContentsOfFile:@"/var/mobile/Library/Preferences/com.terenceethan33.siriai.plist"];
     siriAIDebugLog(@"prefsFile data.length=%lu", (unsigned long)data.length);
     if (data.length > 0) {
@@ -784,7 +794,6 @@ static NSString *extractTextFromSpeechPhrases(NSArray *phrases) {
     siriAIDebugLog(@"ctor after loadPreferences enabled=%d", gEnabled);
     CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(), NULL, prefsChangedCallback, CFSTR(kPrefsChangedNotification), NULL, CFNotificationSuspensionBehaviorDeliverImmediately);
     CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(), NULL, prefsChangedCallback, CFSTR(kReloadPrefsNotification), NULL, CFNotificationSuspensionBehaviorDeliverImmediately);
-    if (gEnabled) {
-        %init(SiriAIHooks);
-    }
+    %init(SiriAIHooks);
+    siriAIDebugLog(@"ctor hooks initialized");
 }

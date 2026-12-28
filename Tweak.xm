@@ -63,7 +63,7 @@ extern char **environ;
 @interface SiriUIContentPlatterView : UIView
 @end
 
-static BOOL gEnabled = YES;
+static BOOL gEnabled = NO;
 static BOOL gAlwaysUseGemini = YES;
 static BOOL gUseClassicSiri = NO;
 static BOOL gAllowCellularData = YES;
@@ -72,8 +72,10 @@ static BOOL gUseLocalAI = NO;
 static NSString *gProvider = @"gemini";
 static NSString *gAPIKey = @"";
 static NSString *gOpenAIAPIKey = @"";
+static NSString *gDeepSeekAPIKey = @"";
 static NSString *gModel = @"gemini-3.5-flash-lite";
 static NSString *gChatGPTModel = @"gpt-4.1-mini";
+static NSString *gDeepSeekModel = @"deepseek-chat";
 static NSString *gLocalServerUrl = @"http://127.0.0.1:8080/v1/chat/completions";
 static NSString *gLocalModel = @"qwen2.5-0.5b-instruct-q4_k_m.gguf";
 static NSString *gThinkingLevel = @"low";
@@ -83,6 +85,7 @@ static NSString *gSystemPrompt = @"You are SiriAI. Answer concisely in 1 to 3 cl
 static AVSpeechSynthesizer *gSynthesizer = nil;
 static AVAudioRecorder *gSiriRecorder = nil;
 static BOOL gSiriRecording = NO;
+static BOOL gWeOwnAudio = NO;
 static NSString *gLastHandledQuery = nil;
 static NSDate *gLastHandledDate = nil;
 static NSUInteger gActiveQueryId = 0;
@@ -179,7 +182,7 @@ static NSString *resolvedGeminiThinkingLevel(NSString *modelId, NSString *prefLe
     return @"LOW";
 }
 
-static NSString *firstNonEmptyString(NSUserDefaults *prefs, NSArray<NSString *> *keys) {
+static NSString *firstNonEmptyString(NSDictionary *prefs, NSArray<NSString *> *keys) {
     for (NSString *k in keys) {
         id v = [prefs objectForKey:k];
         if ([v isKindOfClass:[NSString class]]) {
@@ -190,11 +193,24 @@ static NSString *firstNonEmptyString(NSUserDefaults *prefs, NSArray<NSString *> 
     return @"";
 }
 
-static void loadPreferences(void) {
+static NSDictionary *siriAILoadPrefsDictionary(void) {
     CFPreferencesAppSynchronize((__bridge CFStringRef)kPrefsSuite);
-    NSUserDefaults *prefs = [[NSUserDefaults alloc] initWithSuiteName:kPrefsSuite];
+    NSUserDefaults *ud = [[NSUserDefaults alloc] initWithSuiteName:kPrefsSuite];
+    NSDictionary *d = [ud persistentDomainForName:kPrefsSuite];
+    if (![d isKindOfClass:[NSDictionary class]] || d.count == 0) {
+        NSData *data = [NSData dataWithContentsOfFile:ROOT_PATH_NS(@"/var/mobile/Library/Preferences/com.terenceethan33.siriai.plist")];
+        if (data.length > 0) {
+            id p = [NSPropertyListSerialization propertyListWithData:data options:NSPropertyListImmutable format:NULL error:nil];
+            if ([p isKindOfClass:[NSDictionary class]]) d = p;
+        }
+    }
+    return [d isKindOfClass:[NSDictionary class]] ? d : @{};
+}
+
+static void loadPreferences(void) {
+    NSDictionary *prefs = siriAILoadPrefsDictionary();
     id enabledVal = [prefs objectForKey:@"enabled"];
-    gEnabled = enabledVal ? [enabledVal boolValue] : YES;
+    gEnabled = enabledVal ? [enabledVal boolValue] : NO;
     id alwaysVal = [prefs objectForKey:@"alwaysUseGemini"] ?: [prefs objectForKey:@"alwaysAskGemini"];
     gAlwaysUseGemini = alwaysVal ? [alwaysVal boolValue] : YES;
     id classicVal = [prefs objectForKey:@"useClassicSiri"];
@@ -211,9 +227,12 @@ static void loadPreferences(void) {
     gProvider = (prov.length > 0) ? prov : @"gemini";
     gAPIKey = firstNonEmptyString(prefs, @[@"apiKey", @"geminiApiKey"]);
     gOpenAIAPIKey = firstNonEmptyString(prefs, @[@"openaiApiKey", @"chatgptApiKey"]);
+    gDeepSeekAPIKey = firstNonEmptyString(prefs, @[@"deepseekApiKey", @"deepSeekApiKey"]);
     gModel = normalizeModelId(firstNonEmptyString(prefs, @[@"model", @"geminiModel"]));
     NSString *gptModel = firstNonEmptyString(prefs, @[@"chatgptModel", @"openaiModel"]);
     gChatGPTModel = (gptModel.length > 0) ? gptModel : @"gpt-4.1-mini";
+    NSString *dsModel = firstNonEmptyString(prefs, @[@"deepseekModel", @"deepSeekModel"]);
+    gDeepSeekModel = (dsModel.length > 0) ? dsModel : @"deepseek-chat";
     gLocalServerUrl = normalizeLocalURL(firstNonEmptyString(prefs, @[@"localServerUrl", @"localURL"]));
     NSString *lModel = firstNonEmptyString(prefs, @[@"localModel"]);
     gLocalModel = (lModel.length > 0) ? lModel : @"qwen2.5-0.5b-instruct-q4_k_m.gguf";
@@ -229,6 +248,8 @@ static void prefsChangedCallback(CFNotificationCenterRef center, void *observer,
 }
 
 static void releaseAudioSession(void) {
+    if (!gWeOwnAudio) return;
+    gWeOwnAudio = NO;
     [[AVAudioSession sharedInstance] setActive:NO withOptions:AVAudioSessionSetActiveOptionNotifyOthersOnDeactivation error:nil];
 }
 
@@ -240,6 +261,7 @@ static void speakTextIfEnabled(NSString *text) {
         AVAudioSession *session = [AVAudioSession sharedInstance];
         [session setCategory:AVAudioSessionCategoryPlayback withOptions:AVAudioSessionCategoryOptionDuckOthers error:nil];
         [session setActive:YES error:nil];
+        gWeOwnAudio = YES;
         AVSpeechUtterance *utterance = [AVSpeechUtterance speechUtteranceWithString:text];
         utterance.rate = AVSpeechUtteranceDefaultSpeechRate;
         if ([gVoiceId isEqualToString:@"preset:voice1"]) { utterance.pitchMultiplier = 1.15; utterance.rate *= 1.03; }
@@ -363,6 +385,7 @@ static void showSiriAIBottomBox(NSString *queryText, NSString *replyText);
     AVAudioSession *session = [AVAudioSession sharedInstance];
     [session setCategory:AVAudioSessionCategoryPlayAndRecord error:nil];
     [session setActive:YES error:nil];
+    gWeOwnAudio = YES;
 
     NSDictionary *settings = @{
         AVFormatIDKey: @(kAudioFormatLinearPCM),
@@ -599,6 +622,11 @@ static void queryAIWithPrompt(NSString *prompt, void (^completion)(NSString * _N
         queryOpenAICompatible([NSURL URLWithString:@"https://api.openai.com/v1/chat/completions"], gOpenAIAPIKey, gChatGPTModel, prompt, @"ChatGPT (beta)", NO, completion);
         return;
     }
+    if ([gProvider isEqualToString:@"deepseek"]) {
+        if (gDeepSeekAPIKey.length == 0) { if (completion) completion(@"SIRIAI_NO_API_KEY — Please paste your DeepSeek API key in Settings → SiriAI.", nil); return; }
+        queryOpenAICompatible([NSURL URLWithString:@"https://api.deepseek.com/v1/chat/completions"], gDeepSeekAPIKey, gDeepSeekModel, prompt, @"DeepSeek", NO, completion);
+        return;
+    }
     queryGeminiWithPrompt(prompt, completion);
 }
 
@@ -676,54 +704,6 @@ static NSString *extractTextFromSpeechPhrases(NSArray *phrases) {
 }
 
 %group SiriAIHooks
-%hook AFUISiriCompactViewController
-- (void)viewDidAppear:(BOOL)animated {
-    %orig;
-    gActiveSiriVC = self;
-    loadPreferences();
-    if (gPendingReply.length > 0) {
-        showSiriAIBottomBox(gPendingQuery, gPendingReply);
-    } else if (gEnabled && gAlwaysUseGemini && !gUseClassicSiri && (gUseLocalAI || [gProvider isEqualToString:@"local"])) {
-        showSiriAIBottomBox(@"Local AI (Offline)", @"Speak normally if online, or tap Offline Mic / Type below.");
-    }
-}
-- (void)viewWillDisappear:(BOOL)animated {
-    %orig;
-    gActiveQueryId++;
-    if (gSiriRecording) { gSiriRecording = NO; [gSiriRecorder stop]; gSiriRecorder = nil; }
-    removeSiriAIBottomBox();
-    if (gSynthesizer && gSynthesizer.isSpeaking) [gSynthesizer stopSpeakingAtBoundary:AVSpeechBoundaryImmediate];
-    releaseAudioSession();
-}
-- (void)siriSession:(id)session didRecognizeSpeechPhrases:(NSArray *)phrases correctionIdentifier:(id)identifier {
-    %orig; NSString *t = extractTextFromSpeechPhrases(phrases); if (t) dispatchAIQuery(t);
-}
-%end
-
-%hook AFUISiriViewController
-- (void)viewDidAppear:(BOOL)animated {
-    %orig;
-    gActiveSiriVC = self;
-    loadPreferences();
-    if (gPendingReply.length > 0) {
-        showSiriAIBottomBox(gPendingQuery, gPendingReply);
-    } else if (gEnabled && gAlwaysUseGemini && !gUseClassicSiri && (gUseLocalAI || [gProvider isEqualToString:@"local"])) {
-        showSiriAIBottomBox(@"Local AI (Offline)", @"Speak normally if online, or tap Offline Mic / Type below.");
-    }
-}
-- (void)viewWillDisappear:(BOOL)animated {
-    %orig;
-    gActiveQueryId++;
-    if (gSiriRecording) { gSiriRecording = NO; [gSiriRecorder stop]; gSiriRecorder = nil; }
-    removeSiriAIBottomBox();
-    if (gSynthesizer && gSynthesizer.isSpeaking) [gSynthesizer stopSpeakingAtBoundary:AVSpeechBoundaryImmediate];
-    releaseAudioSession();
-}
-- (void)siriSession:(id)session didRecognizeSpeechPhrases:(NSArray *)phrases correctionIdentifier:(id)identifier {
-    %orig; NSString *t = extractTextFromSpeechPhrases(phrases); if (t) dispatchAIQuery(t);
-}
-%end
-
 %hook AFUISiriSession
 - (void)speechRecognized:(id)speech {
     %orig;
@@ -736,95 +716,13 @@ static NSString *extractTextFromSpeechPhrases(NSArray *phrases) {
     %orig; NSString *t = extractTextFromSpeechPhrases(phrases); if (t) dispatchAIQuery(t);
 }
 %end
-
-%hook SASSpeechRecognized
-- (void)setRecognition:(id)recognition {
-    %orig;
-    if ([self respondsToSelector:@selector(af_bestTextInterpretation)]) {
-        NSString *t = [self af_bestTextInterpretation];
-        if ([t isKindOfClass:[NSString class]] && t.length > 0) dispatchAIQuery(t);
-    } else if ([recognition respondsToSelector:@selector(phrases)]) {
-        NSString *t = extractTextFromSpeechPhrases([recognition valueForKey:@"phrases"]);
-        if (t) dispatchAIQuery(t);
-    }
-}
-%end
-
-%hook AFRequestInfo
-- (void)setText:(NSString *)text { %orig; dispatchAIQuery(text); }
-%end
-
-%hook SAUIUserUtteranceView
-- (void)setText:(NSString *)text { %orig; dispatchAIQuery(text); }
-%end
-
-%hook SAUIAssistantUtteranceView
-- (void)setText:(NSString *)text { if (gEnabled && gAlwaysUseGemini && !gUseClassicSiri) { %orig(@""); return; } %orig; }
-- (void)setSpeakableText:(NSString *)speakableText { if (gEnabled && gAlwaysUseGemini && !gUseClassicSiri) { %orig(@""); return; } %orig; }
-%end
-
-%hook SAUIAddViews
-- (void)setViews:(NSArray *)views {
-    if (gEnabled && gAlwaysUseGemini && !gUseClassicSiri && [views isKindOfClass:[NSArray class]]) {
-        NSMutableArray *filtered = [NSMutableArray array];
-        for (id item in views) {
-            if ([item isKindOfClass:NSClassFromString(@"SAUIUserUtteranceView")] && [item respondsToSelector:@selector(text)]) {
-                NSString *ut = [item valueForKey:@"text"];
-                if ([ut isKindOfClass:[NSString class]] && ut.length > 0) dispatchAIQuery(ut);
-            } else if ([item isKindOfClass:NSClassFromString(@"SAUIAssistantUtteranceView")]) {
-                [item setValue:@"" forKey:@"text"];
-                [item setValue:@"" forKey:@"speakableText"];
-                [filtered addObject:item];
-            }
-        }
-        %orig(filtered);
-        return;
-    }
-    %orig;
-}
-%end
-
-%hook SiriSharedUICompactUserUtteranceView
-- (void)layoutSubviews {
-    %orig;
-    if (gEnabled && gAlwaysUseGemini && !gUseClassicSiri) {
-        NSString *t = extractAnyTextFromView(self);
-        if (t.length > 0) dispatchAIQuery(t);
-        self.hidden = YES;
-    }
-}
-- (void)setSpeechRecognitionHypothesis:(id)hypothesis {
-    %orig;
-    if (gEnabled && gAlwaysUseGemini && !gUseClassicSiri && hypothesis) {
-        if ([hypothesis respondsToSelector:@selector(userUtterance)]) {
-            id uu = [hypothesis valueForKey:@"userUtterance"];
-            if ([uu respondsToSelector:@selector(bestTextInterpretation)]) {
-                NSString *t = [uu valueForKey:@"bestTextInterpretation"];
-                if ([t isKindOfClass:[NSString class]] && t.length > 0) dispatchAIQuery(t);
-            }
-        }
-    }
-}
-%end
-
-%hook SiriSharedUICompactServerUtteranceView
-- (void)layoutSubviews { %orig; if (gEnabled && gAlwaysUseGemini && !gUseClassicSiri) self.hidden = YES; }
-%end
-
-%hook SiriSharedUICompactConversationView
-- (void)layoutSubviews { %orig; if (gEnabled && gAlwaysUseGemini && !gUseClassicSiri) self.hidden = YES; }
-%end
-%hook SiriSharedUICompactAdditionalContentView
-- (void)layoutSubviews { %orig; if (gEnabled && gAlwaysUseGemini && !gUseClassicSiri) self.hidden = YES; }
-%end
-%hook SiriUIContentPlatterView
-- (void)layoutSubviews { %orig; if (gEnabled && gAlwaysUseGemini && !gUseClassicSiri) self.hidden = YES; }
-%end
 %end
 
 %ctor {
     loadPreferences();
     CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(), NULL, prefsChangedCallback, CFSTR(kPrefsChangedNotification), NULL, CFNotificationSuspensionBehaviorDeliverImmediately);
     CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(), NULL, prefsChangedCallback, CFSTR(kReloadPrefsNotification), NULL, CFNotificationSuspensionBehaviorDeliverImmediately);
-    %init(SiriAIHooks);
+    if (gEnabled) {
+        %init(SiriAIHooks);
+    }
 }

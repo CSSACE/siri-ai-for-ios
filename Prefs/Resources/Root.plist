@@ -133,12 +133,14 @@
 			<array>
 				<string>Gemini</string>
 				<string>ChatGPT (beta)</string>
+				<string>DeepSeek</string>
 				<string>Local AI</string>
 			</array>
 			<key>validValues</key>
 			<array>
 				<string>gemini</string>
 				<string>chatgpt</string>
+				<string>deepseek</string>
 				<string>local</string>
 			</array>
 			<key>PostNotification</key>
@@ -286,6 +288,54 @@
 				<string>gpt-4o</string>
 				<string>gpt-4o-mini</string>
 				<string>o4-mini</string>
+			</array>
+			<key>PostNotification</key>
+			<string>com.terenceethan33.siriai/prefsChanged</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>label</key>
+			<string>DeepSeek</string>
+			<key>footerText</key>
+			<string>Uses the official DeepSeek API (api.deepseek.com). Paste your DeepSeek API key below.</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSecureEditTextCell</string>
+			<key>defaults</key>
+			<string>com.terenceethan33.siriai</string>
+			<key>key</key>
+			<string>deepseekApiKey</string>
+			<key>label</key>
+			<string>DeepSeek API Key</string>
+			<key>placeholder</key>
+			<string>sk-...</string>
+			<key>PostNotification</key>
+			<string>com.terenceethan33.siriai/prefsChanged</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSLinkListCell</string>
+			<key>default</key>
+			<string>deepseek-chat</string>
+			<key>defaults</key>
+			<string>com.terenceethan33.siriai</string>
+			<key>detail</key>
+			<string>PSListItemsController</string>
+			<key>key</key>
+			<string>deepseekModel</string>
+			<key>label</key>
+			<string>DeepSeek Model</string>
+			<key>validTitles</key>
+			<array>
+				<string>DeepSeek Chat</string>
+				<string>DeepSeek Reasoner</string>
+			</array>
+			<key>validValues</key>
+			<array>
+				<string>deepseek-chat</string>
+				<string>deepseek-reasoner</string>
 			</array>
 			<key>PostNotification</key>
 			<string>com.terenceethan33.siriai/prefsChanged</string>

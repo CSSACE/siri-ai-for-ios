@@ -193,7 +193,7 @@ static NSString *firstNonEmptyString(NSDictionary *prefs, NSArray<NSString *> *k
 }
 
 static NSDictionary *siriAILoadPrefsDictionary(void) {
-    NSData *data = [NSData dataWithContentsOfFile:ROOT_PATH_NS(@"/var/mobile/Library/Preferences/com.terenceethan33.siriai.plist")];
+    NSData *data = [NSData dataWithContentsOfFile:@"/var/mobile/Library/Preferences/com.terenceethan33.siriai.plist"];
     if (data.length > 0) {
         id p = [NSPropertyListSerialization propertyListWithData:data options:NSPropertyListImmutable format:NULL error:nil];
         if ([p isKindOfClass:[NSDictionary class]]) return p;

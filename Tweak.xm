@@ -193,17 +193,12 @@ static NSString *firstNonEmptyString(NSDictionary *prefs, NSArray<NSString *> *k
 }
 
 static NSDictionary *siriAILoadPrefsDictionary(void) {
-    CFPreferencesAppSynchronize((__bridge CFStringRef)kPrefsSuite);
-    NSUserDefaults *ud = [[NSUserDefaults alloc] initWithSuiteName:kPrefsSuite];
-    NSDictionary *d = [ud persistentDomainForName:kPrefsSuite];
-    if (![d isKindOfClass:[NSDictionary class]] || d.count == 0) {
-        NSData *data = [NSData dataWithContentsOfFile:ROOT_PATH_NS(@"/var/mobile/Library/Preferences/com.terenceethan33.siriai.plist")];
-        if (data.length > 0) {
-            id p = [NSPropertyListSerialization propertyListWithData:data options:NSPropertyListImmutable format:NULL error:nil];
-            if ([p isKindOfClass:[NSDictionary class]]) d = p;
-        }
+    NSData *data = [NSData dataWithContentsOfFile:ROOT_PATH_NS(@"/var/mobile/Library/Preferences/com.terenceethan33.siriai.plist")];
+    if (data.length > 0) {
+        id p = [NSPropertyListSerialization propertyListWithData:data options:NSPropertyListImmutable format:NULL error:nil];
+        if ([p isKindOfClass:[NSDictionary class]]) return p;
     }
-    return [d isKindOfClass:[NSDictionary class]] ? d : @{};
+    return @{};
 }
 
 static void loadPreferences(void) {

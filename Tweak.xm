@@ -659,15 +659,31 @@ static BOOL shouldHandleQuery(NSString *query) {
     return YES;
 }
 
+static NSString *siriAINormalizeQuery(NSString *query) {
+    if (![query isKindOfClass:[NSString class]]) return @"";
+    NSString *t = [query stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    NSArray<NSString *> *prefixes = @[@"嘿Siri", @"嘿 Siri", @"HeySiri", @"Hey Siri", @"嗨Siri", @"嗨 Siri", @"HiSiri", @"Hi Siri"];
+    for (NSString *p in prefixes) {
+        if (t.length >= p.length && [[t substringToIndex:p.length] compare:p options:NSCaseInsensitiveSearch] == NSOrderedSame) {
+            t = [t substringFromIndex:p.length];
+            break;
+        }
+    }
+    NSCharacterSet *lead = [[NSCharacterSet whitespaceAndNewlineCharacterSet] mutableCopy];
+    [(NSMutableCharacterSet *)lead addCharactersInString:@"，,。.:：、!！?？"];
+    return [t stringByTrimmingCharactersInSet:lead];
+}
+
 static void dispatchAIQuery(NSString *query) {
-    if (!shouldHandleQuery(query)) return;
+    NSString *q = siriAINormalizeQuery(query);
+    if (!shouldHandleQuery(q)) return;
     gActiveQueryId++;
     NSUInteger qid = gActiveQueryId;
-    showSiriAIBottomBox(query, @"Thinking...");
-    queryAIWithPrompt(query, ^(NSString *reply, NSError *error) {
+    showSiriAIBottomBox(q, @"Thinking...");
+    queryAIWithPrompt(q, ^(NSString *reply, NSError *error) {
         if (qid != gActiveQueryId || !reply) return;
         speakTextIfEnabled(reply);
-        showSiriAIBottomBox(query, reply);
+        showSiriAIBottomBox(q, reply);
     });
 }
 

@@ -9,6 +9,7 @@
 #import <notify.h>
 #import <stdarg.h>
 #import <objc/runtime.h>
+#import <objc/message.h>
 
 extern char **environ;
 
@@ -284,10 +285,54 @@ static void __attribute__((unused)) releaseAudioSession(void) {
     [[AVAudioSession sharedInstance] setActive:NO withOptions:AVAudioSessionSetActiveOptionNotifyOthersOnDeactivation error:nil];
 }
 
+static void *gSpeechDelegate = NULL;
+
+static void siriAIListenAfterSpeaking(void) {
+    UIViewController *vc = gActiveSiriVC;
+    if (!vc) { siriAIDebugLog(@"[followup] no active Siri VC"); return; }
+    @try {
+        BOOL active = NO, sent = NO, las = NO;
+        @try { active = [[vc valueForKey:@"requestActive"] boolValue]; } @catch (id e) {}
+        @try { sent = [[vc valueForKey:@"startRequestAceCommandSent"] boolValue]; } @catch (id e) {}
+        @try { las = [[vc valueForKey:@"listenAfterSpeakingForRequestFinished"] boolValue]; } @catch (id e) {}
+        siriAIDebugLog(@"[followup] state active=%d sent=%d las=%d", active, sent, las);
+        if (sent) {
+            @try { [vc setValue:@NO forKey:@"startRequestAceCommandSent"]; siriAIDebugLog(@"[followup] cleared startRequestAceCommandSent"); } @catch (id e) { siriAIDebugLog(@"[followup] clear sent failed %@", e); }
+        }
+        SEL sel = NSSelectorFromString(@"_startListenAfterSpeaking");
+        if ([vc respondsToSelector:sel]) {
+            releaseAudioSession();
+            ((void (*)(id, SEL))objc_msgSend)(vc, sel);
+            siriAIDebugLog(@"[followup] called _startListenAfterSpeaking");
+        } else {
+            siriAIDebugLog(@"[followup] _startListenAfterSpeaking not found on %@", NSStringFromClass([vc class]));
+        }
+    } @catch (id e) { siriAIDebugLog(@"[followup] exception %@", e); }
+}
+
+@interface SiriAISpeechDelegate : NSObject <AVSpeechSynthesizerDelegate>
+@end
+@implementation SiriAISpeechDelegate
+- (void)speechSynthesizer:(AVSpeechSynthesizer *)synthesizer didFinishSpeechUtterance:(AVSpeechUtterance *)utterance {
+    NSString *t = utterance.speechString ?: @"";
+    NSString *trim = [t stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    BOOL isQuestion = [trim hasSuffix:@"？"] || [trim hasSuffix:@"?"];
+    siriAIDebugLog(@"[followup] speech finished len=%lu question=%d", (unsigned long)trim.length, isQuestion);
+    if (!isQuestion) return;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        siriAIListenAfterSpeaking();
+    });
+}
+@end
+
 static void speakTextIfEnabled(NSString *text) {
     if (!gSpeakResponse || text.length == 0) return;
     dispatch_async(dispatch_get_main_queue(), ^{
-        if (!gSynthesizer) gSynthesizer = [[AVSpeechSynthesizer alloc] init];
+        if (!gSynthesizer) {
+            gSynthesizer = [[AVSpeechSynthesizer alloc] init];
+            if (!gSpeechDelegate) gSpeechDelegate = (__bridge_retained void *)[[SiriAISpeechDelegate alloc] init];
+            gSynthesizer.delegate = (__bridge id)gSpeechDelegate;
+        }
         if (gSynthesizer.isSpeaking) [gSynthesizer stopSpeakingAtBoundary:AVSpeechBoundaryImmediate];
         AVAudioSession *session = [AVAudioSession sharedInstance];
         [session setCategory:AVAudioSessionCategoryPlayback withOptions:AVAudioSessionCategoryOptionDuckOthers error:nil];

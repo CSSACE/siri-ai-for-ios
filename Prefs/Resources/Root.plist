@@ -135,6 +135,7 @@
 				<string>ChatGPT (beta)</string>
 				<string>DeepSeek</string>
 				<string>Local AI</string>
+				<string>DSH</string>
 			</array>
 			<key>validValues</key>
 			<array>
@@ -142,6 +143,7 @@
 				<string>chatgpt</string>
 				<string>deepseek</string>
 				<string>local</string>
+				<string>dsh</string>
 			</array>
 			<key>PostNotification</key>
 			<string>com.terenceethan33.siriai/prefsChanged</string>

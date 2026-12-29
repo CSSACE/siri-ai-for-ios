@@ -89,6 +89,8 @@ static NSString *gDeepSeekAPIKey = @"";
 static NSString *gModel = @"gemini-3.5-flash-lite";
 static NSString *gChatGPTModel = @"gpt-4.1-mini";
 static NSString *gDeepSeekModel = @"deepseek-chat";
+static NSString *gDSHServerUrl = @"http://100.78.38.27:8799/v1/chat/completions";
+static NSString *gDSHToken = @"";
 static NSString *gLocalServerUrl = @"http://127.0.0.1:8080/v1/chat/completions";
 static NSString *gLocalModel = @"qwen2.5-0.5b-instruct-q4_k_m.gguf";
 static NSString *gThinkingLevel = @"low";
@@ -258,6 +260,9 @@ static void loadPreferences(void) {
     gChatGPTModel = (gptModel.length > 0) ? gptModel : @"gpt-4.1-mini";
     NSString *dsModel = firstNonEmptyString(prefs, @[@"deepseekModel", @"deepSeekModel"]);
     gDeepSeekModel = (dsModel.length > 0) ? dsModel : @"deepseek-chat";
+NSString *dshUrl = firstNonEmptyString(prefs, @[@"dshServerUrl", @"dshUrl", @"dshURL"]);
+if (dshUrl.length > 0) gDSHServerUrl = dshUrl;
+gDSHToken = firstNonEmptyString(prefs, @[@"dshToken", @"dshApiKey"]);
     gLocalServerUrl = normalizeLocalURL(firstNonEmptyString(prefs, @[@"localServerUrl", @"localURL"]));
     NSString *lModel = firstNonEmptyString(prefs, @[@"localModel"]);
     gLocalModel = (lModel.length > 0) ? lModel : @"qwen2.5-0.5b-instruct-q4_k_m.gguf";
@@ -595,7 +600,7 @@ static void queryOpenAICompatible(NSURL *url, NSString *apiKey, NSString *model,
     if (!url) { if (completion) completion([NSString stringWithFormat:@"%@ — Invalid %@ server URL.", isLocal ? @"SIRIAI_LOCAL_BAD_URL" : @"SIRIAI_BAD_MODEL", label], nil); return; }
     NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:url];
     req.HTTPMethod = @"POST";
-    req.timeoutInterval = isLocal ? 120.0 : 60.0;
+    req.timeoutInterval = isLocal ? 300.0 : 60.0;
     req.allowsCellularAccess = isLocal ? YES : gAllowCellularData;
     [req setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
     if (apiKey.length > 0) [req setValue:[NSString stringWithFormat:@"Bearer %@", apiKey] forHTTPHeaderField:@"Authorization"];
@@ -645,6 +650,11 @@ static void queryAIWithPrompt(NSString *prompt, void (^completion)(NSString * _N
         queryOpenAICompatible([NSURL URLWithString:@"https://api.deepseek.com/v1/chat/completions"], gDeepSeekAPIKey, gDeepSeekModel, prompt, @"DeepSeek", NO, completion);
         return;
     }
+    if ([gProvider isEqualToString:@"dsh"]) {
+        if (gDSHToken.length == 0) { if (completion) completion(@"SIRIAI_NO_API_KEY — Please paste your DSH token in Settings → SiriAI.", nil); return; }
+        queryOpenAICompatible([NSURL URLWithString:gDSHServerUrl], gDSHToken, gDeepSeekModel, prompt, @"DSH", YES, completion);
+        return;
+    }
     queryGeminiWithPrompt(prompt, completion);
 }
 
@@ -679,7 +689,8 @@ static void dispatchAIQuery(NSString *query) {
     if (!shouldHandleQuery(q)) return;
     gActiveQueryId++;
     NSUInteger qid = gActiveQueryId;
-    showSiriAIBottomBox(q, @"Thinking...");
+    showSiriAIBottomBox(q, @"收到，我想一下，稍等…");
+    speakTextIfEnabled(@"收到，我想一下，稍等…");
     queryAIWithPrompt(q, ^(NSString *reply, NSError *error) {
         if (qid != gActiveQueryId || !reply) return;
         speakTextIfEnabled(reply);

@@ -17,7 +17,8 @@ static void siriAIDebugLog(NSString *fmt, ...) {
     va_end(ap);
     NSString *line = [NSString stringWithFormat:@"[%@] %@\n", [NSDate date], m];
     NSLog(@"[SiriAI] %@", m);
-    FILE *f = fopen("/var/tmp/siriai-debug.log", "a");
+    NSString *logPath = [NSTemporaryDirectory() stringByAppendingPathComponent:@"siriai-debug.log"];
+    FILE *f = fopen(logPath.UTF8String, "a");
     if (f) { fputs(line.UTF8String, f); fclose(f); }
 }
 
@@ -204,6 +205,19 @@ static NSString *firstNonEmptyString(NSDictionary *prefs, NSArray<NSString *> *k
 }
 
 static NSDictionary *siriAILoadPrefsDictionary(void) {
+    NSArray *paths = @[
+        [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Preferences/com.terenceethan33.siriai.plist"],
+        @"/var/mobile/Library/Preferences/com.terenceethan33.siriai.plist",
+        @"/var/jb/var/mobile/Library/Preferences/com.terenceethan33.siriai.plist"
+    ];
+    for (NSString *path in paths) {
+        NSData *data = [NSData dataWithContentsOfFile:path];
+        siriAIDebugLog(@"prefsFile %@ data.length=%lu", path, (unsigned long)data.length);
+        if (data.length > 0) {
+            id p = [NSPropertyListSerialization propertyListWithData:data options:NSPropertyListImmutable format:NULL error:nil];
+            if ([p isKindOfClass:[NSDictionary class]] && [p count] > 0) return p;
+        }
+    }
     CFStringRef suite = CFSTR("com.terenceethan33.siriai");
     CFArrayRef keys = CFPreferencesCopyKeyList(suite, kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
     if (keys) {
@@ -212,12 +226,6 @@ static NSDictionary *siriAILoadPrefsDictionary(void) {
         CFRelease(keys);
         siriAIDebugLog(@"CFPreferences keys=%ld count=%lu", (long)n, (unsigned long)d.count);
         if (d.count > 0) return d;
-    }
-    NSData *data = [NSData dataWithContentsOfFile:@"/var/mobile/Library/Preferences/com.terenceethan33.siriai.plist"];
-    siriAIDebugLog(@"prefsFile data.length=%lu", (unsigned long)data.length);
-    if (data.length > 0) {
-        id p = [NSPropertyListSerialization propertyListWithData:data options:NSPropertyListImmutable format:NULL error:nil];
-        if ([p isKindOfClass:[NSDictionary class]]) return p;
     }
     return @{};
 }

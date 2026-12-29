@@ -114,7 +114,7 @@ jobs:
       - name: Upload DEB Artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: com.terenceethan33.siriai-debs
+          name: com.terenceethan33.siriai-debs-${{ matrix.macos }}
           path: packages/*.deb
 
   publish-to-apt:

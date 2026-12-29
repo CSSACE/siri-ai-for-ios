@@ -846,7 +846,8 @@ static void SAIRunSelftest(void) {
     %orig;
     siriAIDebugLog(@"SRSiriViewController viewWillAppear");
     @try {
-        id del = [self respondsToSelector:@selector(delegate)] ? [self valueForKey:@"delegate"] : nil;
+        id selfId = (id)self;
+        id del = [selfId respondsToSelector:@selector(delegate)] ? [selfId valueForKey:@"delegate"] : nil;
         siriAIDebugLog(@"SRSiriViewController delegate=%@", del ? NSStringFromClass([del class]) : @"nil");
     } @catch (id e) {}
     gActiveSiriVC = (UIViewController *)self;

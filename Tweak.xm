@@ -8,6 +8,7 @@
 #import <fcntl.h>
 #import <notify.h>
 #import <stdarg.h>
+#import <objc/runtime.h>
 
 extern char **environ;
 
@@ -720,11 +721,134 @@ static NSString *extractTextFromSpeechPhrases(NSArray *phrases) {
     return joined.length > 0 ? joined : nil;
 }
 
+#pragma mark - v9 Type-to-Siri diagnostics
+
+static void SAIDumpMethods(const char *clsName, NSArray<NSString *> *keywords) {
+    Class c = objc_getClass(clsName);
+    if (!c) { siriAIDebugLog(@"[dump] %s NOT FOUND", clsName); return; }
+    unsigned n = 0;
+    Method *ms = class_copyMethodList(c, &n);
+    for (unsigned i = 0; i < n; i++) {
+        NSString *s = NSStringFromSelector(method_getName(ms[i]));
+        for (NSString *k in keywords) {
+            if ([s rangeOfString:k options:NSCaseInsensitiveSearch].location != NSNotFound) {
+                siriAIDebugLog(@"[dump] -[%s %@]", clsName, s);
+                break;
+            }
+        }
+    }
+    free(ms);
+}
+
+static IMP gOrigReturnKeyImp = NULL;
+
+static void SAIHookReturnKey(id self, SEL _cmd, id textView) {
+    NSString *text = nil;
+    @try {
+        if ([textView respondsToSelector:@selector(text)]) text = [textView valueForKey:@"text"];
+        else text = [textView valueForKey:@"text"];
+    } @catch (id e) {}
+    siriAIDebugLog(@"[ReturnKey] cls=%@ text=%@", NSStringFromClass([self class]), text);
+    if (gOrigReturnKeyImp) ((void (*)(id, SEL, id))gOrigReturnKeyImp)(self, _cmd, textView);
+}
+
+static void SAIHookEditableDelegates(void) {
+    Protocol *p = objc_getProtocol("SREditableTextViewDelegate");
+    if (!p) { siriAIDebugLog(@"SREditableTextViewDelegate protocol not found"); return; }
+    SEL sel = @selector(editableTextViewTextDidReceiveReturnKey:);
+    unsigned n = 0;
+    Class *all = objc_copyClassList(&n);
+    int hooked = 0;
+    for (unsigned i = 0; i < n; i++) {
+        Class c = all[i];
+        if (!class_conformsToProtocol(c, p)) continue;
+        unsigned m = 0;
+        Method *ms = class_copyMethodList(c, &m);
+        BOOL own = NO;
+        for (unsigned j = 0; j < m; j++) if (sel_isEqual(method_getName(ms[j]), sel)) { own = YES; break; }
+        free(ms);
+        if (own) {
+            Method meth = class_getInstanceMethod(c, sel);
+            if (meth) {
+                IMP prev = method_setImplementation(meth, (IMP)SAIHookReturnKey);
+                if (!gOrigReturnKeyImp) gOrigReturnKeyImp = prev;
+                siriAIDebugLog(@"hooked ReturnKey on %s", class_getName(c));
+                hooked++;
+            }
+        }
+    }
+    free(all);
+    siriAIDebugLog(@"SAIHookEditableDelegates done hooked=%d", hooked);
+}
+
+static IMP gOrigAFStartInfo = NULL;
+static IMP gOrigAFStartText = NULL;
+
+static void SAIAFStartRequestWithInfo(id self, SEL _cmd, id info) {
+    id t = nil;
+    @try { t = [info valueForKey:@"text"]; } @catch (id e) {}
+    siriAIDebugLog(@"[AFConnection startRequestWithInfo] text=%@ info=%@", t, info);
+    if (gOrigAFStartInfo) ((void (*)(id, SEL, id))gOrigAFStartInfo)(self, _cmd, info);
+}
+
+static void SAIAFStartRequestWithText(id self, SEL _cmd, id text) {
+    siriAIDebugLog(@"[AFConnection startRequestWithText] %@", text);
+    if (gOrigAFStartText) ((void (*)(id, SEL, id))gOrigAFStartText)(self, _cmd, text);
+}
+
+static void SAIHookAFConnection(void) {
+    Class c = objc_getClass("AFConnection");
+    if (!c) { siriAIDebugLog(@"AFConnection not found"); return; }
+    Method m1 = class_getInstanceMethod(c, sel_registerName("startRequestWithInfo:"));
+    if (m1) {
+        gOrigAFStartInfo = method_setImplementation(m1, (IMP)SAIAFStartRequestWithInfo);
+        siriAIDebugLog(@"hooked AFConnection startRequestWithInfo:");
+    }
+    Method m2 = class_getInstanceMethod(c, sel_registerName("startRequestWithText:"));
+    if (m2) {
+        gOrigAFStartText = method_setImplementation(m2, (IMP)SAIAFStartRequestWithText);
+        siriAIDebugLog(@"hooked AFConnection startRequestWithText:");
+    }
+}
+
+static UIView *SAIFindViewByClass(UIView *v, Class cls) {
+    if (!v) return nil;
+    if (cls && [v isKindOfClass:cls]) return v;
+    for (UIView *s in v.subviews) {
+        UIView *f = SAIFindViewByClass(s, cls);
+        if (f) return f;
+    }
+    return nil;
+}
+
+static void SAIRunSelftest(void) {
+    Class c = NSClassFromString(@"SREditableTextView");
+    siriAIDebugLog(@"[selftest] SREditableTextView=%@", c ? NSStringFromClass(c) : @"nil");
+    if (!c) return;
+    UIApplication *app = [UIApplication sharedApplication];
+    UIView *found = nil;
+    for (UIWindow *w in app.windows) { found = SAIFindViewByClass(w, c); if (found) break; }
+    if (!found) { siriAIDebugLog(@"[selftest] no editable view found"); return; }
+    NSString *cur = nil; id del = nil;
+    @try { cur = [found valueForKey:@"text"]; } @catch (id e) {}
+    @try { del = [found valueForKey:@"delegate"]; } @catch (id e) {}
+    siriAIDebugLog(@"[selftest] found view=%@ responder=%d text=%@ delegate=%@", NSStringFromClass([found class]), [found isFirstResponder], cur, del ? NSStringFromClass([del class]) : @"nil");
+    @try { [found setValue:@"现在几点" forKey:@"text"]; } @catch (id e) { siriAIDebugLog(@"[selftest] setValue failed %@", e); }
+    if (del && [del respondsToSelector:@selector(editableTextViewTextDidReceiveReturnKey:)]) {
+        [(id)del performSelector:@selector(editableTextViewTextDidReceiveReturnKey:) withObject:found];
+        siriAIDebugLog(@"[selftest] invoked ReturnKey on delegate");
+    }
+}
+
 %group SiriAIHooks
 %hook SRSiriViewController
 - (void)viewWillAppear:(BOOL)animated {
     %orig;
     siriAIDebugLog(@"SRSiriViewController viewWillAppear");
+    @try {
+        id del = [self respondsToSelector:@selector(delegate)] ? [self valueForKey:@"delegate"] : nil;
+        siriAIDebugLog(@"SRSiriViewController delegate=%@", del ? NSStringFromClass([del class]) : @"nil");
+    } @catch (id e) {}
     gActiveSiriVC = (UIViewController *)self;
     loadPreferences();
     if (gPendingReply.length > 0) {
@@ -755,6 +879,12 @@ static NSString *extractTextFromSpeechPhrases(NSArray *phrases) {
     }
     siriAIDebugLog(@"didReceiveSpeechRecognizedCommand text=%@", t);
     if ([t isKindOfClass:[NSString class]] && t.length > 0) dispatchAIQuery(t);
+}
+- (void)siriSessionWillStartRequestWithOptions:(id)options completion:(id)completion {
+    id t = nil;
+    @try { t = [options valueForKey:@"text"]; } @catch (id e) {}
+    siriAIDebugLog(@"[WillStart] text=%@ options=%@", t, options);
+    %orig;
 }
 %end
 
@@ -803,5 +933,17 @@ static NSString *extractTextFromSpeechPhrases(NSArray *phrases) {
     CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(), NULL, prefsChangedCallback, CFSTR(kPrefsChangedNotification), NULL, CFNotificationSuspensionBehaviorDeliverImmediately);
     CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(), NULL, prefsChangedCallback, CFSTR(kReloadPrefsNotification), NULL, CFNotificationSuspensionBehaviorDeliverImmediately);
     %init(SiriAIHooks);
+    NSArray *kw = @[@"Text", @"Request", @"Return", @"Utterance"];
+    SAIDumpMethods("SRSiriViewController", kw);
+    SAIDumpMethods("AFUISiriSession", kw);
+    SAIDumpMethods("AFConnection", kw);
+    SAIDumpMethods("SREditableTextView", kw);
+    SAIHookEditableDelegates();
+    SAIHookAFConnection();
+    static int saiSelftestToken = 0;
+    notify_register_dispatch("com.siriai.selftest", &saiSelftestToken, dispatch_get_main_queue(), ^(int t) {
+        siriAIDebugLog(@"[selftest] notification received");
+        SAIRunSelftest();
+    });
     siriAIDebugLog(@"ctor hooks initialized");
 }

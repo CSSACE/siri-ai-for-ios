@@ -9,7 +9,11 @@ on:
 
 jobs:
   build-deb:
-    runs-on: macos-26
+    strategy:
+      fail-fast: false
+      matrix:
+        macos: [macos-15, macos-26]
+    runs-on: ${{ matrix.macos }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4

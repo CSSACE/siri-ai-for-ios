@@ -991,6 +991,12 @@ static void SAIRunSelftest(void) {
     id t = nil;
     @try { t = [options valueForKey:@"text"]; } @catch (id e) {}
     siriAIDebugLog(@"[WillStart] text=%@ options=%@", t, options);
+    loadPreferences();
+    if (gTakeoverNativeSiri && gEnabled && gAlwaysUseGemini && !gUseClassicSiri &&
+        gLastHandledDate && [[NSDate date] timeIntervalSinceDate:gLastHandledDate] < 20.0) {
+        siriAIDebugLog(@"[takeover] blocked siriSessionWillStartRequestWithOptions");
+        return;
+    }
     %orig;
 }
 %end

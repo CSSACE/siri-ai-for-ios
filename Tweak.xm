@@ -56,6 +56,14 @@ static void siriAIDebugLog(NSString *fmt, ...) {
 @property (nonatomic, copy) NSArray *views;
 @end
 
+// Siri uses this object for spoken output that is not represented by an
+// SAUIAssistantUtteranceView.  Declaring it lets the filter suppress duplicate
+// native speech without relying on a private header.
+@interface SAUISayIt : NSObject
+@property (nonatomic, copy) NSString *text;
+@property (nonatomic, copy) NSString *speakableText;
+@end
+
 @interface AFUISiriCompactViewController : UIViewController
 @end
 
@@ -83,6 +91,9 @@ static BOOL gUseClassicSiri = NO;
 static BOOL gAllowCellularData = YES;
 static BOOL gSpeakResponse = YES;
 static BOOL gUseLocalAI = NO;
+// Prevent Apple's request from being started after SiriAI has accepted speech.
+// This remains a preference so the stock Siri path is always recoverable.
+static BOOL gTakeoverNativeSiri = YES;
 static NSString *gProvider = @"gemini";
 static NSString *gAPIKey = @"";
 static NSString *gOpenAIAPIKey = @"";
@@ -243,6 +254,8 @@ static void loadPreferences(void) {
     gAlwaysUseGemini = alwaysVal ? [alwaysVal boolValue] : YES;
     id classicVal = [prefs objectForKey:@"useClassicSiri"];
     gUseClassicSiri = classicVal ? [classicVal boolValue] : NO;
+    id takeoverVal = [prefs objectForKey:@"takeoverNativeSiri"];
+    gTakeoverNativeSiri = takeoverVal ? [takeoverVal boolValue] : YES;
     id cellularVal = [prefs objectForKey:@"allowCellularData"];
     gAllowCellularData = cellularVal ? [cellularVal boolValue] : YES;
     id speakVal = [prefs objectForKey:@"speakResponse"];
@@ -860,11 +873,25 @@ static void SAIAFStartRequestWithInfo(id self, SEL _cmd, id info) {
     id t = nil;
     @try { t = [info valueForKey:@"text"]; } @catch (id e) {}
     siriAIDebugLog(@"[AFConnection startRequestWithInfo] text=%@ info=%@", t, info);
+    if (gTakeoverNativeSiri && gEnabled && gAlwaysUseGemini && !gUseClassicSiri &&
+        [t isKindOfClass:[NSString class]] && gLastHandledQuery.length > 0 &&
+        [siriAINormalizeQuery(t) isEqualToString:gLastHandledQuery] &&
+        gLastHandledDate && [[NSDate date] timeIntervalSinceDate:gLastHandledDate] < 8.0) {
+        siriAIDebugLog(@"[takeover] blocked AFConnection startRequestWithInfo");
+        return;
+    }
     if (gOrigAFStartInfo) ((void (*)(id, SEL, id))gOrigAFStartInfo)(self, _cmd, info);
 }
 
 static void SAIAFStartRequestWithText(id self, SEL _cmd, id text) {
     siriAIDebugLog(@"[AFConnection startRequestWithText] %@", text);
+    if (gTakeoverNativeSiri && gEnabled && gAlwaysUseGemini && !gUseClassicSiri &&
+        [text isKindOfClass:[NSString class]] && gLastHandledQuery.length > 0 &&
+        [siriAINormalizeQuery(text) isEqualToString:gLastHandledQuery] &&
+        gLastHandledDate && [[NSDate date] timeIntervalSinceDate:gLastHandledDate] < 8.0) {
+        siriAIDebugLog(@"[takeover] blocked AFConnection startRequestWithText");
+        return;
+    }
     if (gOrigAFStartText) ((void (*)(id, SEL, id))gOrigAFStartText)(self, _cmd, text);
 }
 
@@ -939,7 +966,6 @@ static void SAIRunSelftest(void) {
     releaseAudioSession();
 }
 - (void)siriSessionDidReceiveSpeechRecognizedCommand:(id)command {
-    %orig;
     siriAIDebugLog(@"didReceiveSpeechRecognizedCommand cmd=%@", NSStringFromClass([command class]));
     NSString *t = nil;
     if ([command respondsToSelector:@selector(af_bestTextInterpretation)]) {
@@ -951,7 +977,15 @@ static void SAIRunSelftest(void) {
         if ([rec respondsToSelector:@selector(phrases)]) t = extractTextFromSpeechPhrases([rec valueForKey:@"phrases"]);
     }
     siriAIDebugLog(@"didReceiveSpeechRecognizedCommand text=%@", t);
-    if ([t isKindOfClass:[NSString class]] && t.length > 0) dispatchAIQuery(t);
+    if ([t isKindOfClass:[NSString class]] && t.length > 0) {
+        loadPreferences();
+        if (!(gTakeoverNativeSiri && gEnabled && gAlwaysUseGemini && !gUseClassicSiri)) {
+            %orig;
+        }
+        dispatchAIQuery(t);
+    } else {
+        %orig;
+    }
 }
 - (void)siriSessionWillStartRequestWithOptions:(id)options completion:(id)completion {
     id t = nil;
@@ -988,6 +1022,10 @@ static void SAIRunSelftest(void) {
             } else if ([item isKindOfClass:NSClassFromString(@"SAUIAssistantUtteranceView")]) {
                 [item setValue:@"" forKey:@"text"];
                 [item setValue:@"" forKey:@"speakableText"];
+                [filtered addObject:item];
+            } else if ([item isKindOfClass:NSClassFromString(@"SAUISayIt")]) {
+                if ([item respondsToSelector:@selector(setText:)]) [item setValue:@"" forKey:@"text"];
+                if ([item respondsToSelector:@selector(setSpeakableText:)]) [item setValue:@"" forKey:@"speakableText"];
                 [filtered addObject:item];
             }
         }

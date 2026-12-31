@@ -742,6 +742,13 @@ static NSString *siriAINormalizeQuery(NSString *query) {
     return [t stringByTrimmingCharactersInSet:lead];
 }
 
+static BOOL siriAIIsMediaQuery(NSString *query) {
+    NSString *q = [siriAINormalizeQuery(query) lowercaseString];
+    NSArray *words = @[@"放首歌", @"播放", @"唱首歌", @"音乐", @"歌曲", @"song", @"play music", @"play a song"];
+    for (NSString *w in words) if ([q containsString:[w lowercaseString]]) return YES;
+    return NO;
+}
+
 static void dispatchAIQuery(NSString *query) {
     NSString *q = siriAINormalizeQuery(query);
     if (!shouldHandleQuery(q)) return;
@@ -873,7 +880,7 @@ static void SAIAFStartRequestWithInfo(id self, SEL _cmd, id info) {
     id t = nil;
     @try { t = [info valueForKey:@"text"]; } @catch (id e) {}
     siriAIDebugLog(@"[AFConnection startRequestWithInfo] text=%@ info=%@", t, info);
-    if (gTakeoverNativeSiri && gEnabled && gAlwaysUseGemini && !gUseClassicSiri &&
+    if (!siriAIIsMediaQuery(t) && gTakeoverNativeSiri && gEnabled && gAlwaysUseGemini && !gUseClassicSiri &&
         [t isKindOfClass:[NSString class]] && gLastHandledQuery.length > 0 &&
         [siriAINormalizeQuery(t) isEqualToString:gLastHandledQuery] &&
         gLastHandledDate && [[NSDate date] timeIntervalSinceDate:gLastHandledDate] < 8.0) {
@@ -885,7 +892,7 @@ static void SAIAFStartRequestWithInfo(id self, SEL _cmd, id info) {
 
 static void SAIAFStartRequestWithText(id self, SEL _cmd, id text) {
     siriAIDebugLog(@"[AFConnection startRequestWithText] %@", text);
-    if (gTakeoverNativeSiri && gEnabled && gAlwaysUseGemini && !gUseClassicSiri &&
+    if (!siriAIIsMediaQuery(text) && gTakeoverNativeSiri && gEnabled && gAlwaysUseGemini && !gUseClassicSiri &&
         [text isKindOfClass:[NSString class]] && gLastHandledQuery.length > 0 &&
         [siriAINormalizeQuery(text) isEqualToString:gLastHandledQuery] &&
         gLastHandledDate && [[NSDate date] timeIntervalSinceDate:gLastHandledDate] < 8.0) {
@@ -979,7 +986,7 @@ static void SAIRunSelftest(void) {
     siriAIDebugLog(@"didReceiveSpeechRecognizedCommand text=%@", t);
     if ([t isKindOfClass:[NSString class]] && t.length > 0) {
         loadPreferences();
-        if (!(gTakeoverNativeSiri && gEnabled && gAlwaysUseGemini && !gUseClassicSiri)) {
+        if (siriAIIsMediaQuery(t) || !(gTakeoverNativeSiri && gEnabled && gAlwaysUseGemini && !gUseClassicSiri)) {
             %orig;
         }
         dispatchAIQuery(t);
@@ -992,7 +999,7 @@ static void SAIRunSelftest(void) {
     @try { t = [options valueForKey:@"text"]; } @catch (id e) {}
     siriAIDebugLog(@"[WillStart] text=%@ options=%@", t, options);
     loadPreferences();
-    if (gTakeoverNativeSiri && gEnabled && gAlwaysUseGemini && !gUseClassicSiri &&
+    if (!siriAIIsMediaQuery(gLastHandledQuery) && gTakeoverNativeSiri && gEnabled && gAlwaysUseGemini && !gUseClassicSiri &&
         gLastHandledDate && [[NSDate date] timeIntervalSinceDate:gLastHandledDate] < 20.0) {
         siriAIDebugLog(@"[takeover] blocked siriSessionWillStartRequestWithOptions");
         return;
